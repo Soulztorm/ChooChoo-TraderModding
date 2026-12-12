@@ -14,6 +14,12 @@ using SPTarkov.Server.Core.Models.Spt.Config;
 using SPTarkov.Server.Core.Models.Spt.Tables;
 using SPTarkov.Server.Core.Utils;
 using SPTarkov.Server.Core.Services.Ragfair;
+using SPTarkov.Server.Core.Models.Eft.Ragfair;
+using SPTarkov.Server.Core.Models.Utils;
+using System.Text.Json.Serialization;
+using System.Text.Json;
+using System.Reflection;
+using SPTarkov.Server.Core.Helpers.Server;
 
 namespace TraderModding;
 
@@ -28,24 +34,120 @@ class ModInfoData
     public int lm { get; set; }
 }
 
+public record FleaOffersRequest : IRequestData
+{
+    [JsonPropertyName("tpls")]
+    public List<string>? Tpls { get; set; }
+}
+
+class FleaOfferData
+{
+    public string tpl { get; set; } = "";
+    public string id { get; set; } = "";
+    public string cost { get; set; } = "";
+    public int count { get; set; }
+}
+
+class FleaOffersResponse
+{
+    public List<FleaOfferData> offers { get; set; } = new();
+}
+
+class BarterReqData
+{
+    public string tpl { get; set; } = "";
+    public int count { get; set; }
+}
+
+class BarterOfferData
+{
+    public string tpl { get; set; } = "";
+    public int tidx { get; set; }
+    public string id { get; set; } = "";
+    public int lp { get; set; }
+    public int lm { get; set; }
+    public List<BarterReqData> req { get; set; } = new();
+    // Dogtags / weapons etc. need picking the right item by hand: shown, but never quick bought
+    public bool nq { get; set; }
+}
+
+class BarterResponse
+{
+    public List<string> traderIDs { get; set; } = new();
+    public List<BarterOfferData> offers { get; set; } = new();
+}
+
 class TraderData
 {
     public int dollar_to_ruble { get; set; } = 1;
     public int euro_to_ruble { get; set; } = 1;
     public List<string> traderIDs { get; set; } = new();
     public List<ModInfoData> modInfoData { get; set; } = new();
+
+    // Lets the client know why things are missing (hardcore rules, bans, flea locked...)
+    public bool flea_allowed { get; set; }
+    public bool trading_banned { get; set; }
+}
+
+/// <summary>
+/// Optional user/mods/ChooChoo-TraderModding/config.json. Not needed for normal play and never written by the mod.
+/// Meant for hardcore / traders only playthroughs: create it once, forget about it.
+/// </summary>
+public class TraderModdingServerConfig
+{
+    /// <summary>false = the mod never touches the flea: no flea price tags, no flea quick buy, no matter the client settings</summary>
+    public bool FleaEnabled { get; set; } = true;
+
+    /// <summary>false = Fence's offers are ignored (price tags, trader only view, quick buy)</summary>
+    public bool IncludeFence { get; set; } = true;
+
+    /// <summary>Trader ids or nicknames (f.e. "Ragman") whose offers are ignored</summary>
+    public List<string> ExcludedTraders { get; set; } = new();
 }
 
 [Injectable(TypePriority = Int32.MaxValue)]
 public class TraderModding : IOnLoad
 {
-    public Task OnLoadAsync(CancellationToken cancellationToken) { return Task.CompletedTask; }
-    
     public static ISptLogger<TraderModding> logger;
+    public static TraderModdingServerConfig Config { get; private set; } = new();
 
-    public TraderModding(ISptLogger<TraderModding> _logger)
+    private readonly ModHelper modHelper;
+
+    public TraderModding(ISptLogger<TraderModding> _logger, ModHelper modHelper)
     {
         logger = _logger;
+        this.modHelper = modHelper;
+    }
+
+    public Task OnLoadAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            string folder = modHelper.GetAbsolutePathToModFolder(Assembly.GetExecutingAssembly());
+            string path = System.IO.Path.Combine(folder, "config.json");
+            var options = new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                PropertyNameCaseInsensitive = true,
+                ReadCommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = true
+            };
+
+            if (File.Exists(path))
+            {
+                Config = JsonSerializer.Deserialize<TraderModdingServerConfig>(File.ReadAllText(path), options) ?? new TraderModdingServerConfig();
+            }
+
+            if (!Config.FleaEnabled || !Config.IncludeFence || Config.ExcludedTraders.Count > 0)
+                logger.Info($"[TraderModding] Rules: flea {(Config.FleaEnabled ? "on" : "OFF")}, fence {(Config.IncludeFence ? "on" : "OFF")}, excluded traders: {string.Join(", ", Config.ExcludedTraders)}");
+        }
+        catch (Exception e)
+        {
+            logger.Error($"[TraderModding] Could not load config.json, using defaults: {e.Message}");
+            Config = new TraderModdingServerConfig();
+        }
+
+        return Task.CompletedTask;
     }
 }
 
@@ -70,6 +172,18 @@ public class TraderModdingRouter : StaticRouter
                 "/choochoo-trader-modding/json-flea",
                 (url, info, sessionId, output, cancellationToken) =>
                     callback.GetTraderMods(sessionId, true)
+            ),
+            // Fresh cheapest flea offers for a list of templates, used right before quick buying from the flea
+            new RouteAction<FleaOffersRequest>(
+                "/choochoo-trader-modding/flea-offers",
+                (url, info, sessionId, output, cancellationToken) =>
+                    callback.GetFleaOffers(sessionId, info)
+            ),
+            // Item barters, only asked for when the client's expert barter option is on
+            new RouteAction<EmptyRequestData>(
+                "/choochoo-trader-modding/barters",
+                (url, info, sessionId, output, cancellationToken) =>
+                    callback.GetBarters(sessionId)
             )
         ])
     {
@@ -88,10 +202,250 @@ public class TraderModdingCallback(
     ItemHelper itemHelper,
     RagfairPriceService ragfairPriceService,
     RagfairServerHelper ragfairServerHelper,
+    RagfairOfferService ragfairOfferService,
+    TimeUtil timeUtil,
     JsonUtil jsonUtil)
 {
-    SPTarkov.Server.Core.Services.Server.PostDbLoadService postDbLoadService;
-    
+    /// <summary>
+    /// Cheapest flea offer for a template that the player can actually buy a single piece of, for money only.
+    /// Trader offers are skipped, those are handled by the normal trader purchase path.
+    /// </summary>
+    private RagfairOffer? GetCheapestFleaOffer(MongoId tpl, MongoId sessionId, long now)
+    {
+        RagfairOffer? best = null;
+        double bestRubles = double.MaxValue;
+
+        IEnumerable<RagfairOffer>? offers;
+        try { offers = ragfairOfferService.GetOffersOfType(tpl); }
+        catch { return null; }
+        if (offers == null) return null;
+
+        foreach (var offer in offers)
+        {
+            if (offer.CreatedBy == OfferCreator.Trader) continue;
+            if (offer.User?.Id == sessionId) continue;                                  // own offer
+            if (offer.Locked == true) continue;
+            if (offer.Quantity <= 0) continue;
+            if (offer.EndTime.HasValue && offer.EndTime.Value <= now) continue;
+            if (offer.SellInOnePiece == true && offer.Quantity > 1) continue;            // can't buy just one
+            if (offer.Items == null || offer.Items.Count == 0 || offer.Items[0].Template != tpl) continue;
+
+            var requirements = offer.Requirements?.ToList();
+            if (requirements == null || requirements.Count != 1) continue;
+            var requirement = requirements[0];
+            if (!_money.ContainsKey(requirement.TemplateId) || requirement.Count is not > 0) continue;
+
+            // RequirementsCost is the rouble value, fall back to the raw count for roubles
+            double rubles = offer.RequirementsCost ?? (requirement.TemplateId == Money.ROUBLES ? requirement.Count.Value : double.MaxValue);
+            if (rubles < bestRubles)
+            {
+                bestRubles = rubles;
+                best = offer;
+            }
+        }
+
+        return best;
+    }
+
+    private static string GetFleaCostString(RagfairOffer offer)
+    {
+        var requirement = offer.Requirements.First();
+        // Leading 0 marks flea prices for the client
+        return "0" + (int)Math.Ceiling(requirement.Count.GetValueOrDefault()) + _money[requirement.TemplateId];
+    }
+
+    private static bool HasBan(PmcData? pmcData, BanType type)
+    {
+        long nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        // Ban DateTime is when the ban ends, active only until then (same as SPT's PlayerIsFleaBanned and the client's ProfileBan.Expired)
+        return pmcData?.Info?.Bans?.Any(b => b.BanType == type && b.DateTime > nowSeconds) == true;
+    }
+
+    /// <summary>Same rules as the client's RagFair status (enabled, level, ban) plus our own config switch</summary>
+    private bool IsFleaUsable(PmcData? pmcData)
+    {
+        var ragfair = globalTable.Configuration.RagFair;
+        return TraderModding.Config.FleaEnabled &&
+               ragfair.Enabled &&
+               pmcData?.Info?.Level != null && pmcData.Info.Level >= ragfair.MinUserLevel &&
+               !HasBan(pmcData, BanType.RagFair);
+    }
+
+    private bool IsTraderExcludedByConfig(MongoId traderId, Trader trader)
+    {
+        var config = TraderModding.Config;
+        if (!config.IncludeFence && traderId == Traders.FENCE) return true;
+        if (config.ExcludedTraders.Count == 0) return false;
+
+        string id = traderId.ToString();
+        string? nickname = trader.Base?.Nickname;
+        return config.ExcludedTraders.Any(x =>
+            string.Equals(x, id, StringComparison.OrdinalIgnoreCase) ||
+            (nickname != null && string.Equals(x, nickname, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    public ValueTask<string> GetFleaOffers(MongoId sessionId, FleaOffersRequest request)
+    {
+        var result = new FleaOffersResponse();
+
+        var pmcData = profileHelper.GetPmcProfile(sessionId);
+
+        if (IsFleaUsable(pmcData) && request?.Tpls != null)
+        {
+            long now = timeUtil.GetTimeStamp();
+            foreach (var tplString in request.Tpls.Distinct())
+            {
+                if (!MongoId.IsValidMongoId(tplString)) continue;
+                var offer = GetCheapestFleaOffer(new MongoId(tplString), sessionId, now);
+                if (offer == null) continue;
+
+                result.offers.Add(new FleaOfferData
+                {
+                    tpl = tplString,
+                    id = offer.Id,
+                    cost = GetFleaCostString(offer),
+                    count = offer.Quantity
+                });
+            }
+        }
+
+        return new ValueTask<string>(jsonUtil.Serialize(result) ?? "{\"offers\":[]}");
+    }
+
+    /// <summary>Real item (not a node) whose parent chain reaches the mod base class, without touching ItemHelper's cache</summary>
+    private static bool IsModTemplate(TemplateItem titem, IReadOnlyDictionary<MongoId, TemplateItem> templates)
+    {
+        if (!string.Equals(titem.Type, "Item", StringComparison.OrdinalIgnoreCase)) return false;
+
+        MongoId? parent = titem.Parent;
+        for (int depth = 0; depth < 32 && parent.HasValue; depth++)
+        {
+            if (parent.Value == BaseClasses.MOD) return true;
+            if (!templates.TryGetValue(parent.Value, out var parentItem)) return false;   // broken chain
+            parent = parentItem.Parent;
+        }
+        return false;
+    }
+
+    private double GetBuyRestrictionBonus(PmcData pmcData)
+    {
+        // Buy restriction modifiers for the profiles game version
+        if (pmcData.Info != null && pmcData.Info.GameVersion != null &&
+            globalTable.Configuration.TradingSettings.BuyRestrictionMaxBonus.TryGetValue(pmcData.Info.GameVersion, out var buyMaxBonus))
+            return buyMaxBonus.Multiplier;
+        return 1.0;
+    }
+
+    private static bool IsInStock(Item item, double buyRestrictionMaxBonus, out int limitCurrent, out int limitMax)
+    {
+        limitCurrent = item.Upd?.BuyRestrictionCurrent.GetValueOrDefault(0) ?? 0;
+        limitMax = (int)((item.Upd?.BuyRestrictionMax.GetValueOrDefault(0) ?? 0) * buyRestrictionMaxBonus);
+        if (item.Upd == null) return false;
+
+        bool buylimitReached = item.HasBuyRestrictions() && limitMax != 0 && limitCurrent >= limitMax;
+        if (buylimitReached) return false;
+
+        return (item.Upd.UnlimitedCount.HasValue && item.Upd.UnlimitedCount.Value) ||   // unlimited stock
+               item.Upd.StackObjectsCount is > 0;                                       // OR limited stack, but still stock in trader
+    }
+
+    /// <summary>
+    /// Assorts of every trader the player can buy from right now: no trading ban, not excluded by config.json,
+    /// unlocked and not disabled (same as the client's TraderInfo.Available).
+    /// Loyalty level and quest locked offers are stripped by GetAssort itself.
+    /// </summary>
+    private IEnumerable<(MongoId, TraderAssort)> GetAvailableTraderAssorts(MongoId sessionId, PmcData pmcData)
+    {
+        if (HasBan(pmcData, BanType.Trading)) yield break;
+
+        foreach (var trader in tradersTable)
+        {
+            if (trader.Value.Assort == null) continue;
+            if (IsTraderExcludedByConfig(trader.Key, trader.Value)) continue;
+
+            // Custom traders added after profile creation may not be in TradersInfo at all
+            if (pmcData.TradersInfo == null ||
+                !pmcData.TradersInfo.TryGetValue(trader.Key, out var traderInfo) ||
+                !traderInfo.Unlocked.GetValueOrDefault(false) ||
+                traderInfo.Disabled.GetValueOrDefault(false)) continue;
+
+            TraderAssort? traderAssort = null;
+            try
+            {
+                traderAssort = traderAssortHelper.GetAssort(sessionId, trader.Key, false);
+            }
+            catch (Exception e)
+            {
+                TraderModding.logger.Warning($"Could not get assort for trader {trader.Key}, skipping: {e.Message}");
+            }
+            if (traderAssort?.Items == null || traderAssort.Items.Count == 0 || traderAssort.BarterScheme == null)
+                continue;
+
+            yield return (trader.Key, traderAssort);
+        }
+    }
+
+    /// <summary>All item barters (anything that isn't a single money payment) for mods the player can buy right now</summary>
+    public ValueTask<string> GetBarters(MongoId sessionId)
+    {
+        var result = new BarterResponse();
+        var pmcData = profileHelper.GetPmcProfile(sessionId);
+        if (pmcData == null)
+            return new ValueTask<string>(jsonUtil.Serialize(result) ?? "{}");
+
+        double buyRestrictionMaxBonus = GetBuyRestrictionBonus(pmcData);
+        int traderIDX = -1;
+
+        foreach (var (traderId, traderAssort) in GetAvailableTraderAssorts(sessionId, pmcData))
+        {
+            bool traderAdded = false;
+
+            foreach (var item in traderAssort.Items)
+            {
+                // Root offers of mods only
+                if (item.ParentId != "hideout" || !itemHelper.IsOfBaseclass(item.Template, BaseClasses.MOD)) continue;
+                if (!traderAssort.BarterScheme.TryGetValue(item.Id, out var barters) || barters.Count == 0) continue;
+                if (!IsInStock(item, buyRestrictionMaxBonus, out int limitCurrent, out int limitMax)) continue;
+
+                foreach (var barter in barters)
+                {
+                    if (barter == null || barter.Count == 0) continue;
+                    if (barter.Count == 1 && _money.ContainsKey(barter[0].Template)) continue;   // plain money offer, already in the normal data
+
+                    if (!traderAdded)
+                    {
+                        result.traderIDs.Add(traderId);
+                        traderIDX++;
+                        traderAdded = true;
+                    }
+
+                    var offer = new BarterOfferData
+                    {
+                        tpl = item.Template,
+                        tidx = traderIDX,
+                        id = item.Id,
+                        lp = limitCurrent,
+                        lm = limitMax
+                    };
+
+                    foreach (var req in barter)
+                    {
+                        offer.req.Add(new BarterReqData { tpl = req.Template, count = (int)Math.Ceiling(req.Count.GetValueOrDefault()) });
+
+                        // Dogtags (level / side) and weapons need picking the right item by hand
+                        if (req.Level.GetValueOrDefault(0) > 0 || req.Side != null ||
+                            itemHelper.IsOfBaseclass(req.Template, BaseClasses.WEAPON))
+                            offer.nq = true;
+                    }
+
+                    result.offers.Add(offer);
+                }
+            }
+        }
+
+        return new ValueTask<string>(jsonUtil.Serialize(result) ?? "{}");
+    }
+
     public ValueTask<string> GetTraderMods(MongoId sessionId, bool get_flea_items)
     {  
         TraderData allTraderData = new TraderData
@@ -110,41 +464,31 @@ public class TraderModdingCallback(
 
         HashSet<MongoId> modAvailableFromTraders = new HashSet<MongoId>();
 
-        // Get any buy restriction modifiers for the profiles game version
-        double buyRestrictionMaxBonus = 1.0;
-        if (pmcData.Info != null && pmcData.Info.GameVersion != null &&
-            globalTable.Configuration.TradingSettings.BuyRestrictionMaxBonus.TryGetValue(pmcData.Info.GameVersion, out var buyMaxBonus))
-        {
-            buyRestrictionMaxBonus = buyMaxBonus.Multiplier;
-        }
-        
-        // Check for flea unlock
-        bool fleaUnlocked = (pmcData.Info != null && pmcData.Info.Level != null && pmcData.Info.Level >= globalTable.Configuration.RagFair.MinUserLevel);
+        double buyRestrictionMaxBonus = GetBuyRestrictionBonus(pmcData);
+
+        // Flea: enabled in globals + our config, level reached, not banned
+        bool fleaUnlocked = IsFleaUsable(pmcData);
+        allTraderData.flea_allowed = fleaUnlocked;
+
+        // Trading ban: no trader will sell anything (GetAvailableTraderAssorts returns nothing then)
+        allTraderData.trading_banned = HasBan(pmcData, BanType.Trading);
 
         // Get trader data
-        foreach (var trader in tradersTable)
+        foreach (var (traderId, traderAssort) in GetAvailableTraderAssorts(sessionId, pmcData))
         {
-            // Skip traders without assorts
-            if (trader.Value.Assort == null) continue;
-            
-            // Skip locked traders
-            if (!pmcData.TradersInfo[trader.Key].Unlocked.GetValueOrDefault(false)) continue;
-            
-            TraderAssort traderAssort = traderAssortHelper.GetAssort(sessionId, trader.Key, false);
-            if (traderAssort.Items.Count == 0)
-                continue;
-            
             // Add to list of valid traders
-            allTraderData.traderIDs.Add(trader.Key);
+            allTraderData.traderIDs.Add(traderId);
             traderIDX++;
 
             foreach (var item in traderAssort.Items)
             {
                 // See if this item is a money trade to get conversion rates from
-                if (itemHelper.IsOfBaseclass(item.Template, BaseClasses.MONEY) && traderAssort.BarterScheme.ContainsKey(item.Id))
+                if (itemHelper.IsOfBaseclass(item.Template, BaseClasses.MONEY) &&
+                    traderAssort.BarterScheme.TryGetValue(item.Id, out var moneyBarters) &&
+                    moneyBarters.Count > 0 && moneyBarters[0].Count > 0)
                 {
-                    var t = traderAssort.BarterScheme[item.Id][0][0];
-                    if (t.Count.HasValue)
+                    var t = moneyBarters[0][0];
+                    if (t.Count.HasValue && t.Template == Money.ROUBLES)
                     {
                         if (item.Template == Money.DOLLARS)
                             allTraderData.dollar_to_ruble = (int)Math.Ceiling(t.Count.Value);
@@ -159,30 +503,21 @@ public class TraderModdingCallback(
                 // Skip empty barter schemes
                 if (!traderAssort.BarterScheme.TryGetValue(item.Id, out var barters) || barters.Count <= 0) continue;
                 
-                // Find a valid barter scheme that accepts only money (in case there are multiples)
-                BarterScheme barterSchemeForItem = null;
+                // Find a valid barter scheme that accepts only money (in case there are multiples).
+                // Must be exactly one entry, otherwise it's a barter that happens to list money first.
+                BarterScheme? barterSchemeForItem = null;
                 foreach (var barter in barters)
                 {
-                    if (_money.ContainsKey(barter[0].Template))
+                    if (barter.Count == 1 && _money.ContainsKey(barter[0].Template))
                     {
                         barterSchemeForItem = barter[0];
                         break;
-                    };
+                    }
                 }
                 if (barterSchemeForItem == null || item.Upd == null) continue;
                 
                 
-                bool canBuyItem = true;
-
-                int buyrestrictionCurrent = item.Upd.BuyRestrictionCurrent.GetValueOrDefault(0);
-                int buyRestrictionMaxWithBonus = (int)(item.Upd.BuyRestrictionMax.GetValueOrDefault(0) * buyRestrictionMaxBonus);
-                bool buylimitReached = item.HasBuyRestrictions() && buyRestrictionMaxWithBonus != 0 && buyrestrictionCurrent >= buyRestrictionMaxWithBonus;
-                canBuyItem &= !buylimitReached;
-                
-                canBuyItem &= ((item.Upd.UnlimitedCount.HasValue && item.Upd.UnlimitedCount.Value) ||           // unlimited stock
-                               (item.Upd.StackObjectsCount is > 0));                                            // OR limited stack, but still stock in trader
-                
-                if (canBuyItem)                                           
+                if (IsInStock(item, buyRestrictionMaxBonus, out int buyrestrictionCurrent, out int buyRestrictionMaxWithBonus))
                 {
                     ModInfoData mac = new ModInfoData()
                     {
@@ -205,29 +540,52 @@ public class TraderModdingCallback(
         if (get_flea_items && fleaUnlocked){
             var priceRange = ragfairConfig.Dynamic.PriceRanges.Default;
             var templates = templateTable.Items;
-            
+            long now = timeUtil.GetTimeStamp();
+
             foreach (var titem in templates.Values)
             {
                 MongoId tplId = titem.Id;
-                // If this is already in the trader list, dont add to flea list
-                if (!itemHelper.IsOfBaseclass(tplId, BaseClasses.MOD) || 
-                    modAvailableFromTraders.Contains(tplId) ||
+                // If this is already in the trader list, dont add to flea list.
+                // Walk the parents ourselves first: ItemHelper's base class cache logs a warning for every
+                // broken template other mods register, which spammed the server console on every screen open.
+                if (modAvailableFromTraders.Contains(tplId) ||
+                    !IsModTemplate(titem, templates) ||
+                    !itemHelper.IsOfBaseclass(tplId, BaseClasses.MOD) ||
                     !ragfairServerHelper.IsItemValidRagfairItem(new KeyValuePair<bool, TemplateItem?>(itemHelper.IsValidItem(tplId), titem)))
                     continue;
                 
-                // Get flea price with adjusted minimum range
-                var price = ragfairPriceService.GetFleaPriceForItem(tplId);
-                price *= priceRange.Min;
+                ModInfoData mac;
 
-                ModInfoData mac = new ModInfoData()
+                // Prefer the real cheapest offer currently on the flea, that's what quick buy will purchase
+                var offer = GetCheapestFleaOffer(tplId, sessionId, now);
+                if (offer != null)
                 {
-                    tpl = tplId,
-                    cost = "0" + ((int)Math.Ceiling(price)) + "r", 
-                    tidx = -1,
-                    id = "",
-                    lp = -1,
-                    lm = -1
-                };
+                    mac = new ModInfoData()
+                    {
+                        tpl = tplId,
+                        cost = GetFleaCostString(offer),
+                        tidx = -1,
+                        id = offer.Id,
+                        lp = -1,
+                        lm = -1
+                    };
+                }
+                else
+                {
+                    // Nothing listed right now, show an estimate (not quick buyable, id stays empty)
+                    var price = ragfairPriceService.GetFleaPriceForItem(tplId);
+                    price *= priceRange.Min;
+
+                    mac = new ModInfoData()
+                    {
+                        tpl = tplId,
+                        cost = "0" + ((int)Math.Ceiling(price)) + "r",
+                        tidx = -1,
+                        id = "",
+                        lp = -1,
+                        lm = -1
+                    };
+                }
                 
                 allTraderData.modInfoData.Add(mac);
             }

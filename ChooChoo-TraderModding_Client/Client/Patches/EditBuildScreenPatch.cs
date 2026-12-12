@@ -26,7 +26,7 @@ namespace TraderModding
         }
 
         [PatchPostfix]
-        public static async void Postfix(EditBuildScreen __instance)
+        public static void Postfix(EditBuildScreen __instance)
         {
             
 
@@ -151,11 +151,13 @@ namespace TraderModding
             }
 
             TextMeshProUGUI label = quickbuyButtonWithHint._label;
-            label.text = "QUICK BUY ITEMS";
-            
+            // Hover hint (ButtonWithHint only shows the label while hovering), Shift + click also assembles
+            Globals.quickbuyLabel = label;
+            TraderModdingUtils.UpdateQuickBuyLabel();
+
             Globals.quickbuyButtonCanvasGroup = quickbuyButton.GetComponent<CanvasGroup>();
             Globals.quickbuyButtonCanvasGroup.alpha = 0.4f;
-            
+
             
             
             // Get all mods that exist
@@ -164,8 +166,9 @@ namespace TraderModding
                 return;
 
             // Get all mods that exist, should be fine to do it only once when the build screen awakes
-            Globals.allmods = itemFactoryClass.CreateAllModsEver();
-            Array.Sort(Globals.allmods, 
+            Globals.allmodsGameOrder = itemFactoryClass.CreateAllModsEver();
+            Globals.allmodsSorted = (Item[])Globals.allmodsGameOrder.Clone();
+            Array.Sort(Globals.allmodsSorted,
                 (i2, i1) => String.Compare(i1.LocalizedShortName(), i2.LocalizedShortName(), StringComparison.InvariantCultureIgnoreCase));
 
             // Create a fake stash to hold a pool of fake available items, we move mods in here when they should show up in the modding screen
@@ -182,11 +185,7 @@ namespace TraderModding
                     item2.PinLockState = EItemPinLockState.Free;
                 }
             }
-            
-            // Get the player profile
-            if (FieldInfos.EditBuildScreen_profile == null) { ConsoleScreen.LogError("FieldInfo for profile == null"); return; }
-            Globals.profile = (Profile)FieldInfos.EditBuildScreen_profile.GetValue(__instance);
-            if (Globals.profile == null) { ConsoleScreen.LogError("profile == null"); }
+            // Profile is fetched in Show, _profile isn't guaranteed to be set yet during Awake
         }
     }
 
@@ -194,15 +193,23 @@ namespace TraderModding
     {             
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.FirstMethod(typeof(EditBuildScreen),
-                x => x.Name == nameof(EditBuildScreen.Show));
+            // There are two Show overloads, be explicit about the controller one
+            return AccessTools.Method(typeof(EditBuildScreen), nameof(EditBuildScreen.Show),
+                new[] { typeof(EditBuildScreen.EditBuildScreenController) });
         }
 
         [PatchPostfix]
         public static void Postfix(EditBuildScreen __instance, EditBuildScreen.EditBuildScreenController controller)
         {
+            if (Globals.script == null)
+                return;
+
             Globals.isOnModdingScreen = true;
-            
+
+            // _profile is assigned at the start of Show, so it's reliably there now
+            Globals.profile = FieldInfos.EditBuildScreen_profile(__instance);
+            if (Globals.profile == null) { ConsoleScreen.LogError("[TraderModding] profile == null"); }
+
             if (Globals.onlyAvailableWasOn)
             {
                 Globals.checkbox_availableOnly_toggle.SetIsOnWithoutNotify(true);
@@ -221,7 +228,8 @@ namespace TraderModding
 
                     Globals.buildCostTextGO = GameObject.Instantiate(captionGO, Globals.buildCostPanelGO.transform, false);
                     Globals.buildCostTextGO.name = "BuildCostText";
-                    Globals.buildCostTextGO.transform.SetSiblingIndex(Globals.buildCostTextGO.transform.GetSiblingIndex() - 1);
+                    // Text on top, button row below
+                    Globals.buildCostTextGO.transform.SetSiblingIndex(0);
                     
                     GameObject.Destroy(Globals.buildCostTextGO.GetComponent<ContentSizeFitter>());
 
@@ -235,8 +243,6 @@ namespace TraderModding
                     ConsoleScreen.LogError("Could not find weapon name gameobject to clone.");
                 }
             }
-
-            Globals.script.weaponBody = controller.Item;
 
             TraderModdingUtils.ClearBuyAndDetachItems();
 
@@ -256,14 +262,23 @@ namespace TraderModding
         public static void Postfix(EditBuildScreen __instance)
         {
             Globals.isOnModdingScreen = false;
-            Globals.onlyAvailableWasOn = Globals.checkbox_availableOnly_toggle.isOn;
-            Globals.itemsOnGun = Array.Empty<MongoID>();
-            Globals.itemsInUseTemplates = Array.Empty<MongoID>();
-            Globals.itemsInUseNonBuyable = Array.Empty<MongoID>();
+            if (Globals.checkbox_availableOnly_toggle != null)
+                Globals.onlyAvailableWasOn = Globals.checkbox_availableOnly_toggle.isOn;
+            Globals.itemsOnGun.Clear();
+            Globals.itemsInUseTemplates.Clear();
+            Globals.barterInfo.Clear();
+            Globals.barterStock.Clear();
+            Globals.itemsInUse_realItem.Clear();
+            Globals.looseModsWithChildren.Clear();
+            Globals.itemsAvailableViaLooseParent.Clear();
             Globals.itemsAvailable.Clear();
             Globals.traderModInfo.Clear();
 
             TraderModdingUtils.ClearBuyAndDetachItems();
+
+            // Item views are pooled, don't leave price tags / highlights lying around on them
+            TraderModdingUtils.RemoveAllPriceTags();
+            TraderModdingUtils.RemoveAllOverlays();
 
             if (Globals.buildCostTextGO != null)
             {
@@ -286,18 +301,39 @@ namespace TraderModding
         {
             if (Globals.isOnModdingScreen && Globals.script != null)
             {
-                bool assembled = await __result;
+                bool assembled;
+                try { assembled = await __result; }
+                catch { return; }
 
-                if (assembled)
+                if (assembled && Globals.isOnModdingScreen)
                 {
                     TraderModdingUtils.ClearBuyAndDetachItems();
-                    
-                    Globals.script.GetItemsOnGun();
-                    Globals.script.GetItemsInUse();
 
-                    Globals.script.__instance.RefreshWeapon();
+                    // Parts moved from the stash onto the gun, so availability changed. Rebuild our manipulation too,
+                    // otherwise the dropdowns still think the now attached parts are loose.
+                    Globals.script.RefreshEverything(false);
                 }
             }
+        }
+    }
+
+    // Picking another weapon body (or opening a build for a different gun) changes what's "on the gun" and what's free to use
+    public class EditBuildScreenUpdateItemBodyPatch : ModulePatch
+    {
+        protected override MethodBase GetTargetMethod()
+        {
+            return AccessTools.Method(typeof(EditBuildScreen), nameof(EditBuildScreen.UpdateItemBody));
+        }
+
+        [PatchPostfix]
+        public static void Postfix()
+        {
+            // During Show this also fires, but Show's own postfix refreshes everything afterwards anyway
+            if (!Globals.isOnModdingScreen || Globals.script == null)
+                return;
+
+            TraderModdingUtils.ClearBuyAndDetachItems();
+            Globals.script.RefreshEverything(false);
         }
     }
 }

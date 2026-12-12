@@ -20,7 +20,8 @@ namespace TraderModding
             if (__instance == null)
                 return;
 
-            if (Globals.isOnModdingScreen)
+            // UI Fixes has its own zoom, both on at once zooms twice per tick
+            if (Globals.isOnModdingScreen && Config.TraderModdingConfig.MouseWheelZoom.Value)
             {
                 WeaponPreview wp = __instance._weaponPreview;
                 if (wp != null)
@@ -31,6 +32,10 @@ namespace TraderModding
                     Transform transform = wp.WeaponPreviewCamera.transform;
 
                     if (transform == null)
+                        return;
+
+                    // Don't zoom the gun while scrolling through a long dropdown list
+                    if (__instance._menu != null && __instance._menu.Open)
                         return;
 
                     if (Input.mouseScrollDelta.y != 0)
@@ -53,6 +58,22 @@ namespace TraderModding
         protected override MethodBase GetTargetMethod()
         {
             return AccessTools.Method(typeof(ItemObserveScreen<EditBuildScreen.EditBuildScreenController, EditBuildScreen>), nameof(ItemObserveScreen<EditBuildScreen.EditBuildScreenController, EditBuildScreen>.CreateModSlotViews));
+        }
+
+        // Every slot view gets recreated here and re-adds its mod to itemsToBuy / itemsToDetach.
+        // Without clearing first, any refresh that didn't go through WeaponUpdate (config changes, toggles, assemble...)
+        // stacked duplicates -> doubled build cost and Quick Buy buying the same part twice.
+        [PatchPrefix]
+        static void Prefix()
+        {
+            if (!Globals.isOnModdingScreen)
+                return;
+
+            TraderModdingUtils.ClearBuyAndDetachItems();
+
+            // The build may have changed, recheck which attached stash parts the assembler would take along
+            if (Globals.script != null)
+                Globals.script.UpdateAvailableViaLooseParents();
         }
 
         [PatchPostfix]

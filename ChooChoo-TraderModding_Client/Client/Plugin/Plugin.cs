@@ -14,6 +14,7 @@ namespace TraderModding
 			new EditBuildScreenShowPatch().Enable();
 			new EditBuildScreenClosePatch().Enable();
 			new EditBuildScreenAssembledWeaponPatch().Enable();
+			new EditBuildScreenUpdateItemBodyPatch().Enable();
 			new DropDownPatch().Enable();
 			new DropDownPatchDeleteOverlays().Enable();
 			new ModdingScreenSlotViewPatch().Enable();

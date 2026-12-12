@@ -10,6 +10,8 @@ namespace TraderModding.Config
         public static ConfigEntry<bool> DefaultToTraderOnly;
         public static ConfigEntry<bool> ColorBorders;
         public static ConfigEntry<bool> ShowAttachedItems;
+        public static ConfigEntry<bool> SortAlphabetically;
+        public static ConfigEntry<bool> MouseWheelZoom;
 
         private const string TraderPricesTitle = "2. Price Tags";
         public static ConfigEntry<bool> ShowPriceTags;
@@ -20,6 +22,8 @@ namespace TraderModding.Config
         private const string BuildCostTitle = "3. Build Cost";
         public static ConfigEntry<bool> ShowBuildCost;
         public static ConfigEntry<int> BuildCostFontSize;
+        public static ConfigEntry<bool> QuickBuyFleaItems;
+        public static ConfigEntry<bool> QuickBuyAlsoAssembles;
 
         private const string HighlightSectionTitle = "4. Highlight Items";
         public static ConfigEntry<bool> HighlightAttachedItems;
@@ -37,6 +41,10 @@ namespace TraderModding.Config
 
         private const string InvertTradersSectionTitle = "7. Invert Trader Only Items";
         public static ConfigEntry<bool> InvertTraderSelection;
+
+        private const string BarterSectionTitle = "8. Barters";
+        public static ConfigEntry<bool> ShowBarterOffers;
+        public static ConfigEntry<bool> QuickBuyBarters;
 
         public static void InitConfig(ConfigFile config)
         {
@@ -69,6 +77,25 @@ namespace TraderModding.Config
                 new ConfigurationManagerAttributes { IsAdvanced = false, Order = 0 })
                 );
             ShowAttachedItems.SettingChanged += UpdateModView;
+
+            SortAlphabetically = config.Bind(
+                GeneralSectionTitle,
+                "Sort mods alphabetically",
+                true,
+                new ConfigDescription("Sort the mod dropdowns by name, so the order stays the same. Off = the game's own order",
+                null,
+                new ConfigurationManagerAttributes { IsAdvanced = false, Order = -1 })
+                );
+            SortAlphabetically.SettingChanged += UpdateModView;
+
+            MouseWheelZoom = config.Bind(
+                GeneralSectionTitle,
+                "Mouse wheel zoom",
+                true,
+                new ConfigDescription("Zoom the weapon with the mouse wheel. Turn off if another mod (f.e. UI Fixes) already does it",
+                null,
+                new ConfigurationManagerAttributes { IsAdvanced = false, Order = -2 })
+                );
 
 
 
@@ -136,6 +163,26 @@ namespace TraderModding.Config
                 new ConfigurationManagerAttributes { IsAdvanced = false, Order = 0 })
             );
             BuildCostFontSize.SettingChanged += UpdateBuildCostPanel;
+
+            QuickBuyFleaItems = config.Bind(
+                BuildCostTitle,
+                "Quick buy flea items",
+                true,
+                new ConfigDescription("Parts no trader sells get bought from the cheapest flea offer and count towards the build cost. Needs 'Show flea price tags' and flea access.",
+                null,
+                new ConfigurationManagerAttributes { IsAdvanced = false, Order = -1 })
+            );
+            QuickBuyFleaItems.SettingChanged += UpdateModViewFlea;
+
+            QuickBuyAlsoAssembles = config.Bind(
+                BuildCostTitle,
+                "Quick buy also assembles",
+                true,
+                new ConfigDescription("Quick buy assembles the weapon right after buying, Shift + click only buys. When off it's the other way around.",
+                null,
+                new ConfigurationManagerAttributes { IsAdvanced = false, Order = -2 })
+            );
+            QuickBuyAlsoAssembles.SettingChanged += (sender, e) => TraderModdingUtils.UpdateQuickBuyLabel();
 
 
 
@@ -219,6 +266,30 @@ namespace TraderModding.Config
                 false,
                 "Instead of showing ONLY trader items and your own, show NO trader items");
             InvertTraderSelection.SettingChanged += InvertTraderSelectionChanged;
+
+
+            // BARTERS (opt-in, off by default)
+            ShowBarterOffers = config.Bind(
+                BarterSectionTitle,
+                "Use trader barters",
+                false,
+                new ConfigDescription("Parts that no trader sells for money show their item barter instead (blue tag, dimmed if your stash can't pay it). " +
+                                      "They count as trader items in the trader only view.",
+                null,
+                new ConfigurationManagerAttributes { IsAdvanced = false, Order = 1 })
+            );
+            ShowBarterOffers.SettingChanged += UpdateModViewFlea;
+
+            QuickBuyBarters = config.Bind(
+                BarterSectionTitle,
+                "Quick buy barters",
+                true,
+                new ConfigDescription("Quick buy trades the required items for barter parts. Only uses loose items from your stash, " +
+                                      "never weapon parts, weapons, locked items or items with stuff in them. The build cost panel lists what gets traded away.",
+                null,
+                new ConfigurationManagerAttributes { IsAdvanced = false, Order = 0 })
+            );
+            QuickBuyBarters.SettingChanged += UpdateModView;
         }
 
 
@@ -234,10 +305,10 @@ namespace TraderModding.Config
 
         private static void UpdateModViewFlea(object sender, EventArgs e)
         {
-            if (Globals.script == null) { return; }
+            // Off screen there's nothing to refresh, data gets fetched on the next Show anyway
+            if (Globals.script == null || !Globals.isOnModdingScreen) { return; }
 
-            Globals.script.GetTraderItems();
-            Globals.script.UpdateModView();
+            Globals.script.RefreshEverything(true);
         }
 
         private static void UpdateModView(object sender, EventArgs e)

@@ -19,9 +19,22 @@ namespace TraderModding
     {
         public EditBuildScreen __instance;
         public IEftSession __session;
-        public Item weaponBody = null;
+
+        // The real weapon the build gets assembled onto. Read live from the screen, since it changes when
+        // the user picks a different body or opens a build for another weapon.
+        public Item weaponBody => __instance != null ? FieldInfos.EditBuildScreen_itemBody(__instance) : null;
 
         TraderData traderData;
+
+        static readonly Dictionary<char, MongoID> map_currency = new Dictionary<char, MongoID>()
+        {
+            { 'r', "5449016a4bdc2d6f028b456f" },
+            { 'd', "5696686a4bdc2da3298b456a" },
+            { 'e', "569668774bdc2da2298b4568" }
+        };
+
+        // Fallback dollar rate if the server sent none, normally the server's rate (same one the cost panel uses) is taken
+        const int bsg_dollars_to_rubles = 132;
 
         public void ToggleTradersOnlyView(bool tradersOnly)
         {
@@ -33,8 +46,8 @@ namespace TraderModding
             }
 
             UpdateModView();
-        }        
-        
+        }
+
         public void ToggleOnlyAvailableView(bool onlyAvailable)
         {
             TraderModdingUtils.ClearBuyAndDetachItems();
@@ -47,20 +60,25 @@ namespace TraderModding
             UpdateModView();
         }
 
-        bool IsLooseItem(Item item)
+        // Same rule the vanilla build screen uses: sitting directly in a grid of a container (stash, backpack, case...)
+        static bool IsLooseItem(Item item)
         {
-            return (item.CurrentAddress is ItemAddress && item.Parent.Container.ParentItem.IsContainer);
+            return item.CurrentAddress is GridItemAddress && item.Parent.Container.ParentItem.IsContainer;
         }
 
-        bool IsItemUsable(Item itemToCheck)
+        bool IsItemUsable(Item itemToCheck, Item body)
         {
             if (itemToCheck == null)
+                return false;
+
+            // Locked items are skipped by the vanilla assembler, so don't claim they're usable
+            if (itemToCheck.PinLockState == EItemPinLockState.Locked)
                 return false;
 
             if (__instance.InventoryController.IsItemEquipped(itemToCheck))
                 return false;
 
-            if (itemToCheck.IsChildOf(weaponBody))
+            if (body != null && itemToCheck.IsChildOf(body))
                 return true;
 
             if (itemToCheck is Weapon)
@@ -71,48 +89,45 @@ namespace TraderModding
 
         public void UpdateModView()
         {
-            if (__instance == null)
+            if (__instance == null || !Globals.isOnModdingScreen)
                 return;
-            
+
             // Can't get the checkbox for some reason
-            if (Globals.checkbox_traderOnly_toggle == null)
+            if (Globals.checkbox_traderOnly_toggle == null || Globals.fakestash == null)
                 return;
-            
+
             // Get all usable mods on the player and not on any weapon
-            Item[] playeritems_usable_mods = { };
-            HashSet<MongoID> allmods_player = GetItems_Player(ref playeritems_usable_mods, TraderModdingConfig.ShowAttachedItems.Value);
-            
-            
-            // Array.Sort(playeritems_usable_mods, 
-            //     (i2, i1) => String.Compare(i1.LocalizedShortName(), i2.LocalizedShortName(), StringComparison.InvariantCultureIgnoreCase));
-            //
+            Item[] playeritems_usable_mods = GetItems_Player(TraderModdingConfig.ShowAttachedItems.Value);
+            HashSet<MongoID> allmods_player = new HashSet<MongoID>(playeritems_usable_mods.Select(mod => mod.TemplateId));
+
             // Remove all items from fake stash to rebuild
             Globals.fakestash.Grid.RemoveAll();
-            
-            
+
             // Show only trader items
             if (Globals.checkbox_traderOnly_toggle.isOn)
             {
+                bool invert = TraderModdingConfig.InvertTraderSelection.Value;
                 foreach (Item item in Globals.allmods)
                 {
-                    bool traderHasMod = Globals.traderModInfo.ContainsKey(item.TemplateId) && Globals.traderModInfo[item.TemplateId].cost_string[0] != '0';
+                    bool traderHasMod = (Globals.traderModInfo.TryGetValue(item.TemplateId, out var info) && !TraderModdingUtils.IsFleaCost(info.cost_string)) ||
+                                        (TraderModdingConfig.ShowBarterOffers.Value && Globals.barterInfo.ContainsKey(item.TemplateId));
                     if (!(
-                            (TraderModdingConfig.InvertTraderSelection.Value ? !traderHasMod : traderHasMod) ||
+                            (invert ? !traderHasMod : traderHasMod) ||
                             Globals.itemsOnGun.Contains(item.TemplateId) ||
                             allmods_player.Contains(item.TemplateId)))
                         continue;
-                
+
                     Globals.fakestash.Grid.AddAnywhere(item, EErrorHandlingType.Throw);
                 }
             }
             // Show only available items
-            else if (Globals.checkbox_availableOnly_toggle.isOn)
+            else if (Globals.checkbox_availableOnly_toggle != null && Globals.checkbox_availableOnly_toggle.isOn)
             {
                 foreach (Item item in Globals.allmods)
                 {
                     if (!allmods_player.Contains(item.TemplateId))
                         continue;
-                
+
                     Globals.fakestash.Grid.AddAnywhere(item, EErrorHandlingType.Throw);
                 }
             }
@@ -122,119 +137,222 @@ namespace TraderModding
                 foreach (Item item in Globals.allmods)
                     Globals.fakestash.Grid.AddAnywhere(item, EErrorHandlingType.Throw);
             }
-            
 
             EditBuildManipulation manip = new EditBuildManipulation(__instance.InventoryController, new CompoundItem[] { (CompoundItem)Globals.fakestashTraderController.RootItem }, playeritems_usable_mods, Globals.profile, __session.RagFair.Available);
             __instance.UpdateManipulation(manip);
             __instance.RefreshWeapon();
         }
 
+        static int CostToRubles(string cost, int amount, int dollarToRuble, int euroToRuble)
+        {
+            switch (cost[cost.Length - 1])
+            {
+                case 'd': return amount * (dollarToRuble > 0 ? dollarToRuble : bsg_dollars_to_rubles);
+                case 'e': return amount * euroToRuble;
+                default: return amount;
+            }
+        }
+
         public void GetTraderItems()
         {
+            // Client side flea status covers: flea disabled in globals, level too low, flea ban.
+            // Don't even ask the server for flea data if it's not usable.
+            bool fleaUsableClient = __session?.RagFair == null || __session.RagFair.Available;
+
             // Get all mods available from traders
-            traderData = TraderModdingUtils.GetData(TraderModdingConfig.ShowFleaPriceTags.Value);
-            Globals.dollars_to_rubles = traderData.dollar_to_ruble;
-            Globals.euros_to_rubles = traderData.euro_to_ruble;
-
-            // I figured for estimating their price, somehow this is 132, no idea about euros, since there are so little items.
-            const int bsg_dollars_to_rubles = 132;
-
+            traderData = TraderModdingUtils.GetData(TraderModdingConfig.ShowFleaPriceTags.Value && fleaUsableClient);
             Globals.traderModInfo.Clear();
 
+            if (traderData == null || traderData.modInfoData == null || traderData.traderIDs == null)
+            {
+                ConsoleScreen.LogError("[TraderModding] Got no trader data from the server, is the server mod installed?");
+                traderData = new TraderData { dollar_to_ruble = 0, euro_to_ruble = 0, traderIDs = Array.Empty<string>(), modInfoData = Array.Empty<ModInfoData>() };
+            }
+
+            Globals.dollars_to_rubles = traderData.dollar_to_ruble;
+            Globals.euros_to_rubles = traderData.euro_to_ruble;
+            Globals.fleaAvailable = fleaUsableClient && traderData.flea_allowed != false;
+            Globals.tradingBanned = traderData.trading_banned == true;
+
             foreach (ModInfoData mod in traderData.modInfoData)
-            {    
+            {
+                if (mod.tpl.IsNullOrEmpty() || !TraderModdingUtils.TryParseCost(mod.cost, out int newCostAmount))
+                    continue;
+
                 ModInfo modData = new ModInfo
                 {
                     trader_inventory_itemid = mod.id,
-                    trader_id = mod.tidx < 0 ? "" : traderData.traderIDs[mod.tidx],
+                    trader_id = mod.tidx < 0 || mod.tidx >= traderData.traderIDs.Length ? "" : traderData.traderIDs[mod.tidx],
                     cost_string = mod.cost,
                     limit_current = mod.lp,
                     limit_max = mod.lm
                 };
 
-                if (!Globals.traderModInfo.ContainsKey(mod.tpl))
-                    Globals.traderModInfo.Add(mod.tpl, modData);
-                else
+                if (!Globals.traderModInfo.TryGetValue(mod.tpl, out ModInfo currentMod))
                 {
-                    // Get the current best offer for this mod in the list
-                    ModInfo currentMod = Globals.traderModInfo[mod.tpl];
-                    
-                    // Check for personal limit
-                    bool oldLimitReached = currentMod.limit_max != 0 && currentMod.limit_current >= currentMod.limit_max;
-                    if (oldLimitReached)
-                    {
-                        bool newLimitReached = mod.lm != 0 && mod.lp >= mod.lm;
-                        // The current entry reached the current personal limit, but the new one doesn't. Replace the available offer with the new one
-                        if (!newLimitReached)
-                        {
-                            Globals.traderModInfo[mod.tpl] = modData;
-                            continue;
-                        }
-                    }
-                    
-                    // Convert the existing cost to rubles
-                    string existingCostString = currentMod.cost_string;
-                    int existingCostAmount = 0;
-                    try { existingCostAmount = Int32.Parse(existingCostString.Substring(0, existingCostString.Length - 1)); } catch { continue; }
-
-                    int existingCostRubles = 0;
-                    char currencyExistingCost = existingCostString.Last<char>();
-                    if (currencyExistingCost == 'r')
-                        existingCostRubles = existingCostAmount;
-                    else if (currencyExistingCost == 'd')
-                        existingCostRubles = existingCostAmount * bsg_dollars_to_rubles;
-                    else if (currencyExistingCost == 'e')
-                        existingCostRubles = existingCostAmount * traderData.euro_to_ruble;
-
-
-                    // Get the cost for the mod we just tried to add again, then see if lower, if so -> update cost
-                    int newCostAmount = 0;
-                    try { newCostAmount = Int32.Parse(mod.cost.Substring(0, mod.cost.Length - 1)); } catch { continue; }
-
-                    int newCostRubles = 0;
-                    char currencyNewCost = mod.cost.Last<char>();
-                    if (currencyNewCost == 'r')
-                        newCostRubles = newCostAmount;
-                    else if (currencyNewCost == 'd')
-                        newCostRubles = newCostAmount * bsg_dollars_to_rubles;
-                    else if (currencyNewCost == 'e')
-                        newCostRubles = newCostAmount * traderData.euro_to_ruble;
-
-
-                    if (newCostRubles < existingCostRubles)         
-                        Globals.traderModInfo[mod.tpl] = modData;
+                    Globals.traderModInfo.Add(mod.tpl, modData);
+                    continue;
                 }
+
+                // Check for personal limit
+                bool oldLimitReached = currentMod.limit_max != 0 && currentMod.limit_current >= currentMod.limit_max;
+                if (oldLimitReached)
+                {
+                    bool newLimitReached = mod.lm != 0 && mod.lp >= mod.lm;
+                    // The current entry reached the current personal limit, but the new one doesn't. Replace the available offer with the new one
+                    if (!newLimitReached)
+                    {
+                        Globals.traderModInfo[mod.tpl] = modData;
+                        continue;
+                    }
+                }
+
+                if (!TraderModdingUtils.TryParseCost(currentMod.cost_string, out int existingCostAmount))
+                    continue;
+
+                // Keep the cheaper offer
+                if (CostToRubles(mod.cost, newCostAmount, traderData.dollar_to_ruble, traderData.euro_to_ruble) <
+                    CostToRubles(currentMod.cost_string, existingCostAmount, traderData.dollar_to_ruble, traderData.euro_to_ruble))
+                    Globals.traderModInfo[mod.tpl] = modData;
             }
+
+            GetBarterItems();
         }
 
-        HashSet<MongoID> GetItems_Player(ref Item[] playeritems_usable_mods, bool showAttachedItems)
+        void GetBarterItems()
         {
+            Globals.barterInfo.Clear();
+            if (!TraderModdingConfig.ShowBarterOffers.Value)
+                return;
+
+            BarterResponse barters = TraderModdingUtils.GetBarters();
+            if (barters?.offers == null || barters.traderIDs == null)
+                return;
+
+            foreach (BarterOfferData offer in barters.offers)
+            {
+                if (offer.tpl.IsNullOrEmpty() || offer.req == null || offer.tidx < 0 || offer.tidx >= barters.traderIDs.Length)
+                    continue;
+
+                BarterInfo info = new BarterInfo
+                {
+                    trader_id = barters.traderIDs[offer.tidx],
+                    trader_inventory_itemid = offer.id,
+                    limit_current = offer.lp,
+                    limit_max = offer.lm,
+                    noQuickBuy = offer.nq
+                };
+                foreach (BarterReqData req in offer.req)
+                {
+                    if (req.tpl.IsNullOrEmpty() || req.count <= 0) { info.noQuickBuy = true; continue; }
+                    info.requirements.Add(new KeyValuePair<MongoID, int>(new MongoID(req.tpl), req.count));
+                }
+
+                if (!Globals.barterInfo.TryGetValue(offer.tpl, out var list))
+                    Globals.barterInfo[offer.tpl] = list = new List<BarterInfo>();
+                list.Add(info);
+            }
+
+            // Fewer items to hand over first, that's what ResolveOffer picks if the stash can pay it
+            foreach (var list in Globals.barterInfo.Values)
+                list.Sort((a, b) => a.requirements.Sum(r => r.Value).CompareTo(b.requirements.Sum(r => r.Value)));
+        }
+
+        Item[] GetItems_Player(bool showAttachedItems)
+        {
+            var items = __instance.InventoryController.Inventory.GetPlayerItems(EPlayerItems.AllExceptHideoutStashes);
             if (showAttachedItems)
-                playeritems_usable_mods = __instance.InventoryController.Inventory.GetPlayerItems(EPlayerItems.AllExceptHideoutStashes).ToArray<Item>();
-            else
-                playeritems_usable_mods = __instance.InventoryController.Inventory.GetPlayerItems(EPlayerItems.AllExceptHideoutStashes).Where(IsItemUsable).ToArray<Item>();
-            
-            return new HashSet<MongoID>(playeritems_usable_mods.Select(mod => mod.TemplateId));
+                return items.ToArray();
+
+            Item body = weaponBody;
+            return items.Where(item => IsItemUsable(item, body)).ToArray();
         }
 
         public void GetItemsInUse()
         {
-            var allPlayerItems = __instance.InventoryController.Inventory.GetPlayerItems(EPlayerItems.AllExceptHideoutStashes);
-            
-            // Get all usable items, could be way more efficient than this linq spaghetti, but meh.
-            Globals.itemsAvailable = new HashSet<MongoID>(allPlayerItems.Where(IsItemUsable).Select(mod => mod.TemplateId));
-            Globals.itemsInUse_realItem = allPlayerItems.Where(item => !Globals.itemsAvailable.Contains(item.TemplateId)).ToList();
-            Globals.itemsInUseTemplates = Globals.itemsInUse_realItem.Select(mod => mod.TemplateId).ToArray();
-            Globals.itemsInUseNonBuyable = Globals.itemsInUseTemplates.Where(item => !traderData.modInfoData.Any(mod => mod.tpl == item)).ToArray();
-            
+            Item body = weaponBody;
+            var allPlayerItems = __instance.InventoryController.Inventory.GetPlayerItems(EPlayerItems.AllExceptHideoutStashes).ToList();
+
+            List<Item> usableItems = allPlayerItems.Where(item => IsItemUsable(item, body)).ToList();
+            Globals.itemsAvailable = new HashSet<MongoID>(usableItems.Select(mod => mod.TemplateId));
+
+            // Loose mods with stuff attached, used to mirror vanilla's "take the whole combo" logic per build
+            Globals.looseModsWithChildren = usableItems
+                .OfType<CompoundItem>()
+                .Where(item => item is Mod && IsLooseItem(item) && item.AllSlots.Any(slot => slot.ContainedItem != null))
+                .ToList();
+
+            // Only mods matter here, no need to drag every bullet and bandage in the stash along
+            Globals.itemsInUse_realItem = allPlayerItems.Where(item => item is Mod && !Globals.itemsAvailable.Contains(item.TemplateId)).ToList();
+            Globals.itemsInUseTemplates = new HashSet<MongoID>(Globals.itemsInUse_realItem.Select(mod => mod.TemplateId));
+
+            // What the stash could pay barters with
+            Globals.barterStock.Clear();
+            if (TraderModdingConfig.ShowBarterOffers.Value)
+            {
+                foreach (Item item in GetBarterSourceItems())
+                {
+                    Globals.barterStock.TryGetValue(item.TemplateId, out int count);
+                    Globals.barterStock[item.TemplateId] = count + item.StackObjectsCount;
+                }
+            }
+        }
+
+        // Items that may be handed over for a barter: loose in the stash (or a case in it), not locked,
+        // never weapon parts or weapons (don't eat builds), nothing with stuff attached / inside,
+        // no encoded items. Same idea as vanilla's requisite matching, just conservative.
+        IEnumerable<Item> GetBarterSourceItems()
+        {
+            foreach (Item item in __instance.InventoryController.Inventory.GetPlayerItems(EPlayerItems.Stash))
+            {
+                if (!(item.CurrentAddress is GridItemAddress)) continue;
+                if (item.PinLockState == EItemPinLockState.Locked) continue;
+                if (item is Mod || item is Weapon || item is IRecodableItem) continue;
+                if (item is CompoundItem compound && (compound.GetAllItems().Any(child => child != compound) || compound.MissingVitalParts.Any()))
+                    continue;
+                yield return item;
+            }
+        }
+
+        // Mirrors EditBuildManipulation.CollectAvailableItems: a part attached to a loose stash mod counts as available
+        // if its parent chain up to the loose root is part of the current build too. Has to run per build change,
+        // so it's called right before the slot views get (re)created.
+        public void UpdateAvailableViaLooseParents()
+        {
+            Globals.itemsAvailableViaLooseParent.Clear();
+            if (__instance == null || Globals.looseModsWithChildren.Count == 0)
+                return;
+
+            HashSet<MongoID> buildTemplates = new HashSet<MongoID>(__instance.GetItemsInBuild().Select(item => item.TemplateId));
+            if (buildTemplates.Count == 0)
+                return;
+
+            foreach (CompoundItem looseRoot in Globals.looseModsWithChildren)
+            {
+                if (buildTemplates.Contains(looseRoot.TemplateId))
+                    CollectChildrenInBuild(looseRoot, buildTemplates, Globals.itemsAvailableViaLooseParent);
+            }
+        }
+
+        static void CollectChildrenInBuild(CompoundItem parent, HashSet<MongoID> buildTemplates, HashSet<MongoID> result)
+        {
+            // AllSlots is already flattened over the whole child tree, same as what vanilla walks
+            foreach (Slot slot in parent.AllSlots)
+            {
+                Item child = slot.ContainedItem;
+                if (child != null && !(child is Weapon) && buildTemplates.Contains(child.TemplateId))
+                    result.Add(child.TemplateId);
+            }
         }
 
         public void GetItemsOnGun()
         {
-            if (weaponBody == null) { ConsoleScreen.LogError("Couldn't get items on gun, weaponBody == null"); return; }
+            // No body selected yet (f.e. opening a preset you don't own the weapon for), nothing on the gun then
+            Item body = weaponBody;
+            if (body == null) { Globals.itemsOnGun = new HashSet<MongoID>(); return; }
 
             // Get all mods that are already on the gun we are modding
-            Globals.itemsOnGun = weaponBody.GetAllItems().OfType<Mod>().Select(mod => mod.TemplateId).ToArray();
+            Globals.itemsOnGun = new HashSet<MongoID>(body.GetAllItems().OfType<Mod>().Select(mod => mod.TemplateId));
         }
 
         public void UpdateBuildCostPanel()
@@ -255,7 +373,7 @@ namespace TraderModding
         {
             GetItemsOnGun();
 
-            if (getTraderData)
+            if (getTraderData || traderData == null)
             {
                 // Get the trader items
                 GetTraderItems();
@@ -263,7 +381,7 @@ namespace TraderModding
 
             // Get items in use
             GetItemsInUse();
-            
+
             UpdateModView();
 
             UpdateBuildCostPanel();
@@ -271,195 +389,438 @@ namespace TraderModding
 
         public async void TryToBuyItems()
         {
-            if (Globals.itemsToBuy.Count == 0)
+            // Default: buy, then assemble in one go. Shift + click flips it (only buy, or buy + assemble if the option is off)
+            bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+            if (TraderModdingConfig.QuickBuyAlsoAssembles.Value != shift)
+            {
+                TryToBuyAndAssemble();
                 return;
-
-            ITradingSession traderInteractions = ClientAppUtils.GetMainApp().Session;
-
-            Dictionary<char, MongoID> map_currency = new Dictionary<char, MongoID>()
-            {
-                { 'r',  "5449016a4bdc2d6f028b456f" },
-                { 'd',  "5696686a4bdc2da3298b456a" },
-                { 'e',  "569668774bdc2da2298b4568" }
-            };
-
-            // Get the trader for each item
-            foreach (var itemToBuyMongoID in Globals.itemsToBuy)
-            {
-                ModInfo modInfo = Globals.traderModInfo[itemToBuyMongoID];
-                // Skip flea items for now
-                if (modInfo.trader_id == "")
-                {
-                    NotificationManager.DisplayWarningNotification("Skipping flea item: " + itemToBuyMongoID.LocalizedShortName(), EFT.Communications.ENotificationDurationType.Long);
-                    continue;
-                }
-                
-                // Check if limit reached
-                if (modInfo.limit_max > 0 && modInfo.limit_current >= modInfo.limit_max)
-                {
-                    NotificationManager.DisplayWarningNotification(
-                        itemToBuyMongoID.LocalizedShortName() + " limit reached (" + modInfo.limit_current + "/" + modInfo.limit_max + ")",
-                        EFT.Communications.ENotificationDurationType.Long);
-                    continue;
-                }
-
-                // Get the cost of the item from the cost string
-                int cost_amount = 0;
-                try { cost_amount = Int32.Parse(modInfo.cost_string.Substring(0, modInfo.cost_string.Length - 1)); }
-                catch { continue; }
-
-                // Get the money to pay with
-                var money_stacks = __instance.InventoryController.Inventory.GetAllItemByTemplate(map_currency[modInfo.cost_string.Last()]).ToList();
-                // If there is no stack of that currency, or not enough, you broke :)
-                if (money_stacks.Count == 0 || money_stacks.Sum(item => item.StackObjectsCount) < cost_amount)
-                {
-                    NotificationManager.DisplayWarningNotification("Not enough money for: " + itemToBuyMongoID.LocalizedShortName(), EFT.Communications.ENotificationDurationType.Long);
-                    continue;
-                }
-
-                // Reference the money stacks (The backend seems to look for other stacks, so the first index is enough)
-                TradingItemReference[] refs = { new EFT.Trading.TradingItemReference { Item = money_stacks[0], Count = cost_amount } };
-
-                // Purchase from the selected trader with inventory item id, and the money references
-                var buyItemTask = traderInteractions.ConfirmPurchase(modInfo.trader_id, modInfo.trader_inventory_itemid, 1, 0, refs);
-                if (!buyItemTask.IsCompleted)
-                    await buyItemTask;
-
-                if (buyItemTask.Result.Succeed)
-                {
-                    // Count up the purchased limit, because server refresh comes later, track this offline to prevent purchasing multiple items if the stock limit is reached
-                    Globals.traderModInfo[itemToBuyMongoID].limit_current++;
-                    string costText = modInfo.cost_string;
-                    TraderModdingUtils.TransformPriceTextToColored(ref costText);
-                    NotificationManager.DisplayMessageNotification("Bought " + itemToBuyMongoID.LocalizedShortName() + " for " + costText, EFT.Communications.ENotificationDurationType.Long);
-                }
             }
 
+            await BuyItemsAsync();
+        }
+
+        // Quick buy, then hand over to the vanilla assemble logic (which shows its missing parts window if anything is still missing)
+        public async void TryToBuyAndAssemble()
+        {
+            if (Globals.buyInProgress || Globals.detachInProgress || __instance == null)
+                return;
+
+            bool everythingBought = await BuyItemsAsync();
+
+            if (!Globals.isOnModdingScreen || __instance == null)
+                return;
+
+            if (!everythingBought)
+                NotificationManager.DisplayWarningNotification("Not everything could be bought, check the missing parts.", ENotificationDurationType.Long);
+
+            __instance.TryToAssembleBuild();
+        }
+
+        bool IsTraderAvailable(string traderId)
+        {
+            // Same check the game uses (unlocked, not disabled, not banned). Unknown trader -> let the server decide.
+            if (Globals.profile?.TradersInfo == null)
+                return true;
+            return !Globals.profile.TradersInfo.TryGetValue(traderId, out var info) || info.Available;
+        }
+
+        /// <summary>Buys everything in itemsToBuy. Returns true if nothing was skipped or failed.</summary>
+        public async System.Threading.Tasks.Task<bool> BuyItemsAsync()
+        {
+            if (Globals.buyInProgress || Globals.detachInProgress)
+                return false;
+            if (Globals.itemsToBuy.Count == 0)
+                return true;
+
+            bool everythingBought = true;
+            Globals.buyInProgress = true;
+            try
+            {
+                ITradingSession traderInteractions = ClientAppUtils.GetMainApp().Session;
+
+                // Snapshot, the list gets rebuilt whenever slot views get recreated, which can happen while we await
+                List<MongoID> toBuy = Globals.itemsToBuy.ToList();
+
+                // Decide the offer for every part up front, same rules as the tags and the cost panel
+                Dictionary<MongoID, ResolvedOffer> offers = new Dictionary<MongoID, ResolvedOffer>();
+                foreach (var tpl in toBuy)
+                    if (!offers.ContainsKey(tpl))
+                        offers[tpl] = TraderModdingUtils.ResolveOffer(tpl);
+
+                if (Globals.tradingBanned && offers.Values.Any(o => o.kind == EOfferKind.Trader || o.kind == EOfferKind.Barter))
+                {
+                    NotificationManager.DisplayWarningNotification("You are banned from trading, can not buy from traders.", ENotificationDurationType.Long);
+                    everythingBought = false;
+                }
+
+                // Flea offers come and go, so get fresh cheapest offers for everything we want from the flea in one go
+                Dictionary<string, FleaOfferData> fleaOffers = new Dictionary<string, FleaOfferData>();
+                List<string> fleaTpls = offers
+                    .Where(kv => kv.Value.kind == EOfferKind.Flea && kv.Value.quickBuyable)
+                    .Select(kv => kv.Key.ToString())
+                    .ToList();
+                if (fleaTpls.Count > 0)
+                    fleaOffers = await TraderModdingUtils.GetFleaOffersAsync(fleaTpls);
+
+                // Barter items already handed over in this run (item id -> count), the inventory may not be updated yet
+                Dictionary<string, int> barterUsed = new Dictionary<string, int>();
+
+                foreach (var itemToBuyMongoID in toBuy)
+                {
+                    ResolvedOffer offer = offers[itemToBuyMongoID];
+                    if (!offer.quickBuyable)
+                    {
+                        everythingBought = false;
+                        continue;
+                    }
+
+                    if (offer.kind == EOfferKind.Flea)
+                    {
+                        everythingBought &= await TryToBuyFromFlea(itemToBuyMongoID, fleaOffers);
+                        continue;
+                    }
+
+                    if (offer.kind == EOfferKind.Barter)
+                    {
+                        if (!Globals.tradingBanned)
+                            everythingBought &= await TryToBuyWithBarter(itemToBuyMongoID, offer.barter, barterUsed, traderInteractions);
+                        continue;
+                    }
+
+                    ModInfo modInfo = offer.money;
+
+                    if (Globals.tradingBanned)
+                        continue;
+
+                    if (!IsTraderAvailable(modInfo.trader_id))
+                    {
+                        NotificationManager.DisplayWarningNotification("Trader not available for: " + itemToBuyMongoID.LocalizedShortName(), ENotificationDurationType.Long);
+                        everythingBought = false;
+                        continue;
+                    }
+
+                    // Check if limit reached
+                    if (modInfo.limit_max > 0 && modInfo.limit_current >= modInfo.limit_max)
+                    {
+                        NotificationManager.DisplayWarningNotification(
+                            itemToBuyMongoID.LocalizedShortName() + " limit reached (" + modInfo.limit_current + "/" + modInfo.limit_max + ")",
+                            ENotificationDurationType.Long);
+                        everythingBought = false;
+                        continue;
+                    }
+
+                    // Get the cost of the item from the cost string
+                    if (!TraderModdingUtils.TryParseCost(modInfo.cost_string, out int cost_amount) ||
+                        !map_currency.TryGetValue(modInfo.cost_string[modInfo.cost_string.Length - 1], out MongoID currencyTpl))
+                    {
+                        everythingBought = false;
+                        continue;
+                    }
+
+                    // Get the money to pay with
+                    var money_stacks = __instance.InventoryController.Inventory.GetAllItemByTemplate(currencyTpl).ToList();
+                    // If there is no stack of that currency, or not enough, you broke :)
+                    if (money_stacks.Count == 0 || money_stacks.Sum(item => item.StackObjectsCount) < cost_amount)
+                    {
+                        NotificationManager.DisplayWarningNotification("Not enough money for: " + itemToBuyMongoID.LocalizedShortName(), ENotificationDurationType.Long);
+                        everythingBought = false;
+                        continue;
+                    }
+
+                    // Reference the money stacks (The backend seems to look for other stacks, so the first index is enough)
+                    TradingItemReference[] refs = { new TradingItemReference { Item = money_stacks[0], Count = cost_amount } };
+
+                    // Purchase from the selected trader with inventory item id, and the money references
+                    var buyItemTask = traderInteractions.ConfirmPurchase(modInfo.trader_id, modInfo.trader_inventory_itemid, 1, 0, refs);
+                    if (!buyItemTask.IsCompleted)
+                        await buyItemTask;
+
+                    if (buyItemTask.Result.Succeed)
+                    {
+                        // Count up the purchased limit, because server refresh comes later, track this offline to prevent purchasing multiple items if the stock limit is reached
+                        modInfo.limit_current++;
+                        string costText = modInfo.cost_string;
+                        TraderModdingUtils.TransformPriceTextToColored(ref costText);
+                        NotificationManager.DisplayMessageNotification("Bought " + itemToBuyMongoID.LocalizedShortName() + " for " + costText, ENotificationDurationType.Long);
+                    }
+                    else
+                    {
+                        NotificationManager.DisplayWarningNotification("Buying " + itemToBuyMongoID.LocalizedShortName() + " failed!", ENotificationDurationType.Long);
+                        everythingBought = false;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                ConsoleScreen.LogError("[TraderModding] Quick buy failed: " + e);
+                everythingBought = false;
+            }
+            finally
+            {
+                Globals.buyInProgress = false;
+            }
 
             TraderModdingUtils.ClearBuyAndDetachItems();
 
-            // Don't know why I can't make the Assemble button see the changes in inventory without doing this...
+            // Screen got closed while we were waiting on the backend, nothing to refresh
+            if (!Globals.isOnModdingScreen)
+                return everythingBought;
+
+            // Rebuilds vanilla's player item list, so Assemble sees the freshly bought parts
             __instance.CreateBuildManipulation();
 
             RefreshEverything(true);
+            return everythingBought;
+        }
+
+        // Money references covering the cost, spread over as many stacks as needed
+        List<ItemReference> GetMoneyReferences(MongoID currencyTpl, int cost)
+        {
+            List<ItemReference> refs = new List<ItemReference>();
+            int remaining = cost;
+            foreach (Item stack in __instance.InventoryController.Inventory.GetAllItemByTemplate(currencyTpl))
+            {
+                if (remaining <= 0) break;
+                int take = Math.Min(stack.StackObjectsCount, remaining);
+                if (take <= 0) continue;
+                refs.Add(new ItemReference { Id = stack.Id.ToString(), TemplateId = currencyTpl.ToString(), ExistingCount = take, RequiredCount = take });
+                remaining -= take;
+            }
+            return remaining > 0 ? null : refs;
+        }
+
+        async System.Threading.Tasks.Task<bool> TryToBuyWithBarter(MongoID tpl, BarterInfo barter, Dictionary<string, int> barterUsed, ITradingSession traderInteractions)
+        {
+            string itemName = tpl.LocalizedShortName();
+
+            if (!IsTraderAvailable(barter.trader_id))
+            {
+                NotificationManager.DisplayWarningNotification("Trader not available for: " + itemName, ENotificationDurationType.Long);
+                return false;
+            }
+            if (barter.LimitReached)
+            {
+                NotificationManager.DisplayWarningNotification(itemName + " limit reached (" + barter.limit_current + "/" + barter.limit_max + ")", ENotificationDurationType.Long);
+                return false;
+            }
+
+            // Pick the actual items to hand over, from the live stash
+            List<Item> sources = GetBarterSourceItems().ToList();
+            List<TradingItemReference> refs = new List<TradingItemReference>();
+            Dictionary<string, int> pickedNow = new Dictionary<string, int>();
+
+            foreach (var req in barter.requirements)
+            {
+                int remaining = req.Value;
+                foreach (Item source in sources)
+                {
+                    if (remaining <= 0) break;
+                    if (source.TemplateId != req.Key) continue;
+
+                    string id = source.Id.ToString();
+                    barterUsed.TryGetValue(id, out int usedBefore);
+                    pickedNow.TryGetValue(id, out int pickedBefore);
+                    int left = source.StackObjectsCount - usedBefore - pickedBefore;
+                    if (left <= 0) continue;
+
+                    int take = Math.Min(left, remaining);
+                    refs.Add(new TradingItemReference { Item = source, Count = take });
+                    pickedNow[id] = pickedBefore + take;
+                    remaining -= take;
+                }
+
+                if (remaining > 0)
+                {
+                    NotificationManager.DisplayWarningNotification("Not enough " + req.Key.LocalizedShortName() + " for the " + itemName + " barter", ENotificationDurationType.Long);
+                    return false;
+                }
+            }
+
+            var buyItemTask = traderInteractions.ConfirmPurchase(barter.trader_id, barter.trader_inventory_itemid, 1, 0, refs.ToArray());
+            if (!buyItemTask.IsCompleted)
+                await buyItemTask;
+
+            if (buyItemTask.Result.Succeed)
+            {
+                barter.limit_current++;
+                foreach (var kv in pickedNow)
+                {
+                    barterUsed.TryGetValue(kv.Key, out int used);
+                    barterUsed[kv.Key] = used + kv.Value;
+                }
+                // Keep the stock in sync so the next part doesn't count on items we just traded away
+                foreach (var req in barter.requirements)
+                    if (Globals.barterStock.TryGetValue(req.Key, out int have))
+                        Globals.barterStock[req.Key] = have - req.Value;
+
+                string paid = string.Join(", ", barter.requirements.Select(r => r.Value + "x " + r.Key.LocalizedShortName()));
+                NotificationManager.DisplayMessageNotification("Bartered " + itemName + " for " + paid, ENotificationDurationType.Long);
+                return true;
+            }
+
+            NotificationManager.DisplayWarningNotification("Bartering " + itemName + " failed!", ENotificationDurationType.Long);
+            return false;
+        }
+
+        async System.Threading.Tasks.Task<bool> TryToBuyFromFlea(MongoID tpl, Dictionary<string, FleaOfferData> fleaOffers)
+        {
+            string tplString = tpl.ToString();
+            string itemName = tpl.LocalizedShortName();
+
+            // Same part twice and the offer ran dry -> ask for the next cheapest one
+            if (fleaOffers.TryGetValue(tplString, out var offer) && offer.count <= 0)
+            {
+                var refreshed = await TraderModdingUtils.GetFleaOffersAsync(new List<string> { tplString });
+                fleaOffers.Remove(tplString);
+                if (refreshed.TryGetValue(tplString, out var newOffer))
+                    fleaOffers[tplString] = newOffer;
+            }
+
+            if (!fleaOffers.TryGetValue(tplString, out offer) || offer.id.IsNullOrEmpty())
+            {
+                NotificationManager.DisplayWarningNotification("No flea offer found for: " + itemName, ENotificationDurationType.Long);
+                return false;
+            }
+
+            if (!TraderModdingUtils.TryParseCost(offer.cost, out int cost) ||
+                !map_currency.TryGetValue(offer.cost[offer.cost.Length - 1], out MongoID currencyTpl))
+                return false;
+
+            List<ItemReference> moneyRefs = GetMoneyReferences(currencyTpl, cost);
+            if (moneyRefs == null)
+            {
+                NotificationManager.DisplayWarningNotification("Not enough money for: " + itemName + " (flea)", ENotificationDurationType.Long);
+                return false;
+            }
+
+            CommoditiesToPurchase commodities = new CommoditiesToPurchase();
+            commodities.Add(new CommodityToPurchase(new FleaOfferReference(offer.id), 1, moneyRefs));
+
+            var tcs = new System.Threading.Tasks.TaskCompletionSource<Comfort.Common.IResult>();
+            __session.RagfairPurchaseOffers(commodities, result => tcs.TrySetResult(result));
+            Comfort.Common.IResult purchaseResult = await tcs.Task;
+
+            string costText = offer.cost.Substring(1);
+            TraderModdingUtils.TransformPriceTextToColored(ref costText);
+
+            if (purchaseResult != null && purchaseResult.Succeed)
+            {
+                offer.count--;
+                NotificationManager.DisplayMessageNotification("Bought " + itemName + " from flea for " + costText, ENotificationDurationType.Long);
+                return true;
+            }
+            else
+            {
+                // Probably sold out in the meantime, next duplicate will refetch
+                offer.count = 0;
+                NotificationManager.DisplayWarningNotification("Buying " + itemName + " from flea failed! " + purchaseResult?.Error, ENotificationDurationType.Long);
+                return false;
+            }
         }
 
         public async void TryToDetachInUseItems()
         {
             // Nothing to detach.
-            if (Globals.itemsToDetach.Count == 0)
+            if (Globals.itemsToDetach.Count == 0 || Globals.detachInProgress || Globals.buyInProgress)
                 return;
 
-            // Go through all the template IDs we would like to detach
-            foreach (string tplID in Globals.itemsToDetach)
+            Globals.detachInProgress = true;
+            try
             {
-                List<Item> listEquipped = new List<Item>();
-                List<Item> listOnWeapons = new List<Item>();
-                List<Item> listOnAnything = new List<Item>();
-                Dictionary<MongoID, string> parentWeaponDict  = new Dictionary<MongoID, string>();
+                InventoryController inventoryController = __instance.InventoryController;
 
-                // Find all possible items that we could detach for the given template id
-                var allDetachPossibilities = Globals.itemsInUse_realItem.Where(item => item.TemplateId == tplID).ToList();
-                foreach (var item in allDetachPossibilities)
+                // The same template can be in the list multiple times (same mod in 2 slots), so remember what we already ripped off
+                HashSet<MongoID> alreadyDetached = new HashSet<MongoID>();
+                List<MongoID> toDetach = Globals.itemsToDetach.ToList();
+
+                // Go through all the template IDs we would like to detach
+                foreach (MongoID tplID in toDetach)
                 {
-                    // Go through the parent hierarchy to find out if it is equipped, attached to weapons, or to something else
-                    var parents = item.GetAllParentItems(true);
-                    bool addedAsEquippedOrWeapon = false;
-                    string weaponName = "";
-                    
-                    foreach (var parent in parents)
+                    // Priority: 0 = attached to anything that is not a gun (mounts etc.), 1 = on a gun in the stash, 2 = equipped
+                    Item bestCandidateToDetach = null;
+                    int bestRank = int.MaxValue;
+                    string bestWeaponName = "";
+
+                    foreach (var item in Globals.itemsInUse_realItem)
                     {
-                        if (parent is Weapon)
+                        if (item.TemplateId != tplID || item.CurrentAddress == null || alreadyDetached.Contains(item.Id))
+                            continue;
+
+                        // Go through the parent hierarchy to find out if it is equipped, attached to weapons, or to something else.
+                        // Equipped is checked on every parent, so mods on an equipped helmet count as equipped too.
+                        bool equipped = inventoryController.IsItemEquipped(item);
+                        Item parentWeapon = null;
+                        foreach (var parent in item.GetAllParentItems(true))
                         {
-                            if (__instance.InventoryController.IsItemEquipped(parent))
-                            {
-                                listEquipped.Add(item);
-                            }
-                            else
-                            {
-                                listOnWeapons.Add(item);
-                            }
-                            addedAsEquippedOrWeapon = true;
-                            weaponName = parent.ShortName.Localized();
-                            break;
+                            if (parentWeapon == null && parent is Weapon)
+                                parentWeapon = parent;
+                            if (!equipped && inventoryController.IsItemEquipped(parent))
+                                equipped = true;
+                        }
+
+                        int rank = equipped ? 2 : (parentWeapon != null ? 1 : 0);
+                        if (rank < bestRank)
+                        {
+                            bestRank = rank;
+                            bestCandidateToDetach = item;
+                            bestWeaponName = parentWeapon != null ? parentWeapon.ShortName.Localized() : "";
                         }
                     }
-                    if (!addedAsEquippedOrWeapon)
+
+                    if (bestCandidateToDetach == null)
                     {
-                        listOnAnything.Add(item);
+                        NotificationManager.DisplayWarningNotification("Could not find any appropriate item to detach!");
+                        continue;
                     }
 
-                    // Track if / which weapon is the top level parent
-                    parentWeaponDict[item.Id] = weaponName;
-                }
+                    alreadyDetached.Add(bestCandidateToDetach.Id);
 
-                Item bestCandidateToDetach = null;
-                bool bestCandidateIsEquipped = false;
-                // First get an item that is attached to anything, mounts etc.
-                if (listOnAnything.Count > 0)
-                {
-                    bestCandidateToDetach = listOnAnything[0];
-                }
-                // If there are none, remove from existing weapons
-                else if (listOnWeapons.Count > 0)
-                {
-                    bestCandidateToDetach = listOnWeapons[0];
-                }
-                // Otherwise we won't detach it.
-                else
-                {
-                    bestCandidateToDetach = listEquipped[0];
-                    bestCandidateIsEquipped = true;
-                }
-
-             
-                if (bestCandidateToDetach != null)
-                {
                     string moveItemName = bestCandidateToDetach.ShortName.Localized();
-                    string parentName = bestCandidateToDetach.Parent.Container.ParentItem.ShortName.Localized();
-                    
-                    if (!bestCandidateIsEquipped || TraderModdingConfig.DetachEquippedItems.Value)
-                    {
-                        // Try to move the item to stash
-                        bool moveSuccess = false;
-                        OperationResult<IItemOperationResult> moveOperationSimulation = ItemManipulator.QuickFindAppropriatePlace(bestCandidateToDetach, __instance.InventoryController, __instance.InventoryController.Inventory.Stash.ToEnumerable<Stash>(), ItemManipulator.EMoveItemOrder.TryTransfer, true);
-                        if (moveOperationSimulation.Succeeded)
-                        {
-                            var moveItemTask = __instance.InventoryController.TryRunNetworkTransaction(moveOperationSimulation, null);
-                            if (!moveItemTask.IsCompleted)
-                            {
-                                await moveItemTask;
-                            }
-                            moveSuccess = moveItemTask.Result.Succeed;
-                        }
-                        
-                        // Modify the parent string to indicate if the toplevel parent was a weapon
-                        string weaponString = parentWeaponDict[bestCandidateToDetach.Id];
-                        if (!weaponString.IsNullOrEmpty())
-                        {
-                            if (parentName != weaponString)
-                                parentName += " (" + weaponString + ")";
-                        }
-
-                        string detachText = TraderModdingUtils.ColorText(moveItemName, "c4bc89") + " from " +
-                                            TraderModdingUtils.ColorText(parentName, "c4bc89");
-                        if (moveSuccess)
-                            NotificationManager.DisplayMessageNotification("Detached " + detachText);
-                        else
-                            NotificationManager.DisplayWarningNotification("Detaching of " + detachText + " failed!");
-                    }
-                    else
+                    if (bestRank == 2 && !TraderModdingConfig.DetachEquippedItems.Value)
                     {
                         NotificationManager.DisplayWarningNotification("Did not detach " + moveItemName + ", because it is equipped!");
+                        continue;
                     }
+
+                    string parentName = bestCandidateToDetach.Parent.Container.ParentItem.ShortName.Localized();
+
+                    // Try to move the item to stash
+                    bool moveSuccess = false;
+                    OperationResult<IItemOperationResult> moveOperationSimulation = ItemManipulator.QuickFindAppropriatePlace(bestCandidateToDetach, inventoryController, inventoryController.Inventory.Stash.ToEnumerable<Stash>(), ItemManipulator.EMoveItemOrder.TryTransfer, true);
+                    if (moveOperationSimulation.Succeeded)
+                    {
+                        var moveItemTask = inventoryController.TryRunNetworkTransaction(moveOperationSimulation, null);
+                        if (!moveItemTask.IsCompleted)
+                            await moveItemTask;
+                        moveSuccess = moveItemTask.Result.Succeed;
+                    }
+
+                    // Modify the parent string to indicate if the toplevel parent was a weapon
+                    if (!bestWeaponName.IsNullOrEmpty() && parentName != bestWeaponName)
+                        parentName += " (" + bestWeaponName + ")";
+
+                    string detachText = TraderModdingUtils.ColorText(moveItemName, "c4bc89") + " from " +
+                                        TraderModdingUtils.ColorText(parentName, "c4bc89");
+                    if (moveSuccess)
+                        NotificationManager.DisplayMessageNotification("Detached " + detachText);
+                    else
+                        NotificationManager.DisplayWarningNotification("Detaching of " + detachText + " failed!");
                 }
-                else
-                {
-                    NotificationManager.DisplayWarningNotification("Could not find any appropriate item to detach!");
-                }
+            }
+            catch (Exception e)
+            {
+                ConsoleScreen.LogError("[TraderModding] Detaching failed: " + e);
+            }
+            finally
+            {
+                Globals.detachInProgress = false;
             }
 
             TraderModdingUtils.ClearBuyAndDetachItems();
+
+            if (!Globals.isOnModdingScreen)
+                return;
 
             // Don't know why I can't make the Assemble button see the changes in inventory without doing this...
             __instance.CreateBuildManipulation();

@@ -26,14 +26,21 @@ namespace TraderModding
         [PatchPostfix]
         private static void PostFix(DropDownMenu __instance, Item item, ref RectTransform container)
         {
+            if (container == null || container.childCount == 0) return;
             Transform lastChild = container.transform.GetChild(container.transform.childCount - 1);
-            if (lastChild == null) return;
 
             ModdingSelectableItemView modItemView = lastChild.GetComponent<ModdingSelectableItemView>();
             if (modItemView == null) { ConsoleScreen.LogError("Couldn't find modItemView"); return; }
 
             // Remove the old tag, in case it comes from the pool where the slot icon was in before
             TraderModdingUtils.RemoveExistingPriceTag(modItemView);
+
+            // This also runs for the normal inventory modding screen (shared generic UI code), only clean up there
+            if (!Globals.isOnModdingScreen)
+            {
+                RestoreBorder(modItemView);
+                return;
+            }
 
             // Add the price tag
             if (TraderModdingConfig.ShowPriceTags.Value)
@@ -100,11 +107,7 @@ namespace TraderModding
         private static void PostFix()
         {
             // Destroy all previous overlays, if any
-            foreach (var go in Globals.itemsInUseOverlays)
-            {
-                GameObject.Destroy(go);
-            }
-            Globals.itemsInUseOverlays.Clear();
+            TraderModdingUtils.RemoveAllOverlays();
         }
     }
 
@@ -125,20 +128,32 @@ namespace TraderModding
                 return;
 
             RectTransform moddingContainer = __instance._moddingItemContainer;
+            if (moddingContainer == null || moddingContainer.childCount == 0) return;
             Transform modView = moddingContainer.transform.GetChild(0);
-            if (modView == null) return;
 
             ModdingSelectableItemView modItemView = modView.gameObject.GetComponent<ModdingSelectableItemView>();
+            if (modItemView == null) return;
+
+            // Inventory modding screen: just make sure pooled views don't carry our tags / borders over
+            if (!Globals.isOnModdingScreen)
+            {
+                TraderModdingUtils.RemoveExistingPriceTag(modItemView);
+                DropDownPatch.RestoreBorder(modItemView);
+                return;
+            }
 
             bool itemNeedsToBeBought = false;
             bool itemNeedsToBeDetached = false;
 
-            if (!TraderModdingConfig.ColorBorders.Value)
+            // Always classify, buy / detach lists must not depend on the border coloring setting
+            Color backGroundColor = new Color();
+            bool hasHighlight = TraderModdingUtils.GetColorForItem(item, ref backGroundColor, ref itemNeedsToBeBought, ref itemNeedsToBeDetached);
+
+            Image borderImg = modItemView._border;
+            if (!TraderModdingConfig.ColorBorders.Value || borderImg == null)
                 DropDownPatch.RestoreBorder(modItemView);
             else
             {
-                Image borderImg = modItemView._border;
-                if (borderImg == null) return;
                 RectTransform borderRect = borderImg.gameObject.GetComponent<RectTransform>();
                 
                 // I can't for the life of me find the border shadow reference in the assembly, so find it by transform :/
@@ -147,14 +162,9 @@ namespace TraderModding
                 if (borderShadowTransform != null)
                     borderShadow = borderShadowTransform.GetComponent<Image>();
 
-                bool defaultBorder = false;
-
-                Color backGroundColor = new Color();
-                if (!TraderModdingUtils.GetColorForItem(item, ref backGroundColor, ref itemNeedsToBeBought, ref itemNeedsToBeDetached))
-                {
-                    defaultBorder = true;
+                bool defaultBorder = !hasHighlight;
+                if (defaultBorder)
                     backGroundColor = new Color(0.2941f, 0.3098f, 0.3216f, 1f);
-                }
 
                 borderImg.color = backGroundColor;
                 if (borderShadow != null)
@@ -167,9 +177,6 @@ namespace TraderModding
                 }
                 else
                 {
-                    if (borderShadow != null)
-                        borderShadow.color.SetAlpha(1.0f);
-                    borderImg.color.SetAlpha(1.0f);
                     borderImg.type = Image.Type.Simple;
                     borderRect.localScale = new Vector3(1.1f, 1.1f, 1.0f);
                 }
@@ -182,12 +189,19 @@ namespace TraderModding
                 TraderModdingUtils.AddItemPriceTag(modItemView, item, false);
 
             // Add to the list of items to buy if necessary
-            if (itemNeedsToBeBought && (Globals.traderModInfo.TryGetValue(item.TemplateId, out var tinfo) && !tinfo.trader_id.IsNullOrEmpty()))
+            if (itemNeedsToBeBought)
             {
-                Globals.itemsToBuy.Add(item.TemplateId);
-                
-                if (Globals.quickbuyButtonCanvasGroup != null)
-                    Globals.quickbuyButtonCanvasGroup.alpha = 1.0f;
+                if (TraderModdingUtils.ResolveOffer(item.TemplateId).quickBuyable)
+                {
+                    Globals.itemsToBuy.Add(item.TemplateId);
+
+                    if (Globals.quickbuyButtonCanvasGroup != null)
+                        Globals.quickbuyButtonCanvasGroup.alpha = 1.0f;
+                }
+                else
+                {
+                    Globals.itemsNotBuyableCount++;
+                }
             }
 
             if (itemNeedsToBeDetached)

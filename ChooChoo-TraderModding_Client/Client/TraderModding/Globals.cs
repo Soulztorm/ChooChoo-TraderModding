@@ -24,9 +24,75 @@ namespace TraderModding
         public int euro_to_ruble;
         public string[] traderIDs;
         public ModInfoData[] modInfoData;
+
+        // Older server versions don't send these, null = allowed
+        public bool? flea_allowed;
+        public bool? trading_banned;
     }
+    internal class FleaOfferData
+    {
+        public string tpl;
+        public string id;
+        public string cost;
+        public int count;
+    }
+    internal class FleaOffersResponse
+    {
+        public FleaOfferData[] offers;
+    }
+    internal class BarterReqData
+    {
+        public string tpl;
+        public int count;
+    }
+    internal class BarterOfferData
+    {
+        public string tpl;
+        public int tidx;
+        public string id;
+        public int lp;
+        public int lm;
+        public BarterReqData[] req;
+        public bool nq;
+    }
+    internal class BarterResponse
+    {
+        public string[] traderIDs;
+        public BarterOfferData[] offers;
+    }
+    internal class BarterInfo
+    {
+        public string trader_id;
+        public string trader_inventory_itemid;
+        public int limit_current;
+        public int limit_max;
+        public List<KeyValuePair<MongoID, int>> requirements = new List<KeyValuePair<MongoID, int>>();
+        // Dogtags, weapons... needs picking the right item by hand
+        public bool noQuickBuy;
+
+        public bool LimitReached => limit_max > 0 && limit_current >= limit_max;
+    }
+
+    internal enum EOfferKind { None, Trader, Flea, Barter }
+
+    // What the mod would actually do for a part: which offer it shows and whether quick buy may use it
+    internal struct ResolvedOffer
+    {
+        public EOfferKind kind;
+        public ModInfo money;
+        public BarterInfo barter;
+        public bool quickBuyable;
+        public bool affordable;
+    }
+
     internal class ModInfo
     {
+        public bool IsFlea => string.IsNullOrEmpty(trader_id);
+
+        // Trader offers always, flea offers if enabled and usable. The trader only checkbox just filters the
+        // dropdown lists: flea parts already picked for the build stay tagged and buyable (mix and match).
+        public bool IsQuickBuyable => !IsFlea || (Config.TraderModdingConfig.QuickBuyFleaItems.Value && Globals.fleaAvailable);
+
         public string trader_inventory_itemid;
         public string trader_id;
         public string cost_string;
@@ -36,7 +102,18 @@ namespace TraderModding
     internal static class Globals
     {
         public static bool isOnModdingScreen = false;
+
+        // Flea usable right now (client ragfair status + server rules). Refreshed with the trader data.
+        public static bool fleaAvailable = false;
+        public static bool tradingBanned = false;
         public static bool onlyAvailableWasOn = false;
+
+        // Item barters (expert option): all barter offers per part, and what the stash has to pay with
+        public static Dictionary<MongoID, List<BarterInfo>> barterInfo = new Dictionary<MongoID, List<BarterInfo>>();
+        public static Dictionary<MongoID, int> barterStock = new Dictionary<MongoID, int>();
+
+        // Parts of the current build that need buying but can't be quick bought (for the cost panel)
+        public static int itemsNotBuyableCount = 0;
 
         // The main script
         public static TraderModdingScript script = null;
@@ -50,15 +127,26 @@ namespace TraderModding
         public static int euros_to_rubles = 0;
 
         // Items in use etc.
-        public static Item[] allmods = Array.Empty<Item>();
-        public static MongoID[] itemsInUseTemplates = Array.Empty<MongoID>();
+        // All mods that exist, in the game's order and sorted by name. allmods picks one based on the config.
+        public static Item[] allmodsGameOrder = Array.Empty<Item>();
+        public static Item[] allmodsSorted = Array.Empty<Item>();
+        public static Item[] allmods => Config.TraderModdingConfig.SortAlphabetically.Value ? allmodsSorted : allmodsGameOrder;
+        public static HashSet<MongoID> itemsInUseTemplates = new HashSet<MongoID>();
         public static List<Item> itemsInUse_realItem = new List<Item>();
-        public static MongoID[] itemsInUseNonBuyable = Array.Empty<MongoID>();
         public static HashSet<MongoID> itemsAvailable = new HashSet<MongoID>();
-        public static MongoID[] itemsOnGun = Array.Empty<MongoID>();
+        public static HashSet<MongoID> itemsOnGun = new HashSet<MongoID>();
+
+        // Loose mods in the stash that have other mods attached (f.e. muzzle brake + suppressor)
+        public static List<CompoundItem> looseModsWithChildren = new List<CompoundItem>();
+        // Templates attached to such loose mods that the vanilla assembler would take along with the parent for the current build
+        public static HashSet<MongoID> itemsAvailableViaLooseParent = new HashSet<MongoID>();
 
         public static List<MongoID> itemsToBuy = new List<MongoID>();
         public static List<MongoID> itemsToDetach = new List<MongoID>();
+
+        // Guards against double clicks while a buy / detach is still awaiting the backend
+        public static bool buyInProgress = false;
+        public static bool detachInProgress = false;
         
         // Fake stash for the available items when modding
         public static Stash fakestash = null;
@@ -78,5 +166,6 @@ namespace TraderModding
 
         public static CanvasGroup detachButtonCanvasGroup = null;
         public static CanvasGroup quickbuyButtonCanvasGroup = null;
+        public static TMPro.TextMeshProUGUI quickbuyLabel = null;
     }
 }
