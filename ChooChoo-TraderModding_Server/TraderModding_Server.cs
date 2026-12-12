@@ -210,6 +210,27 @@ public class TraderModdingCallback(
     /// Cheapest flea offer for a template that the player can actually buy a single piece of, for money only.
     /// Trader offers are skipped, those are handled by the normal trader purchase path.
     /// </summary>
+    /// <summary>
+    /// SPT's optional tiered flea (ragfair.json tieredFlea): items unlock by player level, per template or base class.
+    /// SPT only flags the offers it hands out for flea searches, the raw offers and the buy path don't check it,
+    /// so without this the mod showed and bought offers the player can't buy on the flea yet.
+    /// </summary>
+    private bool IsTieredFleaLocked(MongoId tpl, int playerLevel)
+    {
+        var tiered = ragfairConfig.TieredFlea;
+        if (tiered == null || !tiered.Enabled) return false;
+
+        if (tiered.UnlocksTpl != null && tiered.UnlocksTpl.TryGetValue(tpl, out int tplLevel))
+            return playerLevel < tplLevel;
+
+        if (tiered.UnlocksType == null) return false;
+        int highest = 0;
+        foreach (var (baseClass, level) in tiered.UnlocksType)
+            if (level > highest && itemHelper.IsOfBaseclass(tpl, baseClass))
+                highest = level;
+        return playerLevel < highest;
+    }
+
     private RagfairOffer? GetCheapestFleaOffer(MongoId tpl, MongoId sessionId, long now)
     {
         RagfairOffer? best = null;
@@ -293,9 +314,11 @@ public class TraderModdingCallback(
         if (IsFleaUsable(pmcData) && request?.Tpls != null)
         {
             long now = timeUtil.GetTimeStamp();
+            int playerLevel = pmcData!.Info!.Level!.Value;
             foreach (var tplString in request.Tpls.Distinct())
             {
                 if (!MongoId.IsValidMongoId(tplString)) continue;
+                if (IsTieredFleaLocked(new MongoId(tplString), playerLevel)) continue;
                 var offer = GetCheapestFleaOffer(new MongoId(tplString), sessionId, now);
                 if (offer == null) continue;
 
@@ -541,6 +564,7 @@ public class TraderModdingCallback(
             var priceRange = ragfairConfig.Dynamic.PriceRanges.Default;
             var templates = templateTable.Items;
             long now = timeUtil.GetTimeStamp();
+            int playerLevel = pmcData.Info?.Level ?? 0;
 
             foreach (var titem in templates.Values)
             {
@@ -551,7 +575,8 @@ public class TraderModdingCallback(
                 if (modAvailableFromTraders.Contains(tplId) ||
                     !IsModTemplate(titem, templates) ||
                     !itemHelper.IsOfBaseclass(tplId, BaseClasses.MOD) ||
-                    !ragfairServerHelper.IsItemValidRagfairItem(new KeyValuePair<bool, TemplateItem?>(itemHelper.IsValidItem(tplId), titem)))
+                    !ragfairServerHelper.IsItemValidRagfairItem(new KeyValuePair<bool, TemplateItem?>(itemHelper.IsValidItem(tplId), titem)) ||
+                    IsTieredFleaLocked(tplId, playerLevel))
                     continue;
                 
                 ModInfoData mac;
