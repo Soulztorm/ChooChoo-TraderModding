@@ -3,7 +3,7 @@ using TraderModding.Config;
 
 namespace TraderModding
 {
-	[BepInPlugin("com.choochoo.tradermodding", "Choo² Trader Modding", "2.1.2")]
+	[BepInPlugin("com.choochoo.tradermodding", "Choo² Trader Modding", "2.2.0")]
 	public class TraderModdingPlugin : BaseUnityPlugin
 	{
 		private void Awake()
