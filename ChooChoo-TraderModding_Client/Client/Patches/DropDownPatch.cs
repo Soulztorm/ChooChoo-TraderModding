@@ -42,9 +42,23 @@ namespace TraderModding
                 return;
             }
 
-            // Add the price tag
-            if (TraderModdingConfig.ShowPriceTags.Value)
-                TraderModdingUtils.AddItemPriceTag(modItemView, item);
+            // Remember the open dropdown for the Alt sorting. Entries come in one by one, sort once they're all there (next Update).
+            Globals.openDropdown = __instance;
+            if (Globals.statLabel != null)
+            {
+                Globals.dropdownSortStat = Globals.statLabel;
+                Globals.dropdownNeedsSort = true;
+            }
+            TraderModdingUtils.EnsureDropdownHint(__instance, modItemView);
+
+            // Sort mode order, a stat sort from Alt re-sorts everything once all entries are in
+            TraderModdingUtils.InsertSortedDropdownEntry(container, lastChild, item);
+
+            // Vanilla just set its icons for this (possibly pooled) view, forget what we saw last time
+            Globals.hiddenVanillaIcons.Remove(modItemView);
+
+            // Add the price tag (or the stat label while Alt is held), AddItemPriceTag checks the settings
+            TraderModdingUtils.AddItemPriceTag(modItemView, item);
 
             // Restore borders in case they are out of the pool and we modified them
             RestoreBorder(modItemView);
@@ -108,6 +122,7 @@ namespace TraderModding
         {
             // Destroy all previous overlays, if any
             TraderModdingUtils.RemoveAllOverlays();
+            TraderModdingUtils.ForgetDropdownViews();
         }
     }
 
@@ -184,9 +199,9 @@ namespace TraderModding
 
             TraderModdingUtils.RemoveExistingPriceTag(modItemView);
 
-            // Show the price tag if the part is not already on the gun
-            if (TraderModdingConfig.ShowPriceTagsOnWeaponItems.Value || (TraderModdingConfig.ShowPriceTags.Value && !Globals.itemsOnGun.Contains(item.TemplateId)))
-                TraderModdingUtils.AddItemPriceTag(modItemView, item, false);
+            Globals.hiddenVanillaIcons.Remove(modItemView);
+            // Price tag if the part is not already on the gun (AddItemPriceTag checks), stat label while Alt is held
+            TraderModdingUtils.AddItemPriceTag(modItemView, item, false);
 
             // Add to the list of items to buy if necessary
             if (itemNeedsToBeBought)
@@ -200,7 +215,7 @@ namespace TraderModding
                 }
                 else
                 {
-                    Globals.itemsNotBuyableCount++;
+                    Globals.itemsNotBuyable.Add(item.TemplateId);
                 }
             }
 

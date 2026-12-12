@@ -11,6 +11,8 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <AssemblyVersion>2.2.0</AssemblyVersion>
     <FileVersion>2.2.0</FileVersion>
+    <!-- Plain "2.2.0" as product version, no "+commit" suffix -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <AssemblyName>ChooChoo-TraderModding</AssemblyName>
     <Company>Choo²</Company>
     <Product>Choo²-TraderModding-ServerMod</Product>
@@ -30,7 +32,7 @@
   </ItemGroup>
 
   <Target Name="PostBuild" AfterTargets="PostBuildEvent">
-    <Exec Command="mkdir &quot;$(ProjectDir)..\..\..\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetDir)\$(TargetName).dll&quot; &quot;$(ProjectDir)..\..\..\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetDir)\$(TargetName).pdb&quot; &quot;$(ProjectDir)..\..\..\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;&#xA;mkdir &quot;$(ProjectDir)..\Release\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetPath)&quot; &quot;$(ProjectDir)..\Release\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;&#xA;powershell -Command &quot;Compress-Archive -Path '$(ProjectDir)..\Release\SPT_Runtime', '$(ProjectDir)..\Release\BepInEx' -DestinationPath '$(ProjectDir)..\Release\$(SolutionName).zip' -Force&quot;" />
+    <Exec Command="mkdir &quot;$(ProjectDir)..\..\..\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetDir)\$(TargetName).dll&quot; &quot;$(ProjectDir)..\..\..\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetDir)\$(TargetName).pdb&quot; &quot;$(ProjectDir)..\..\..\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;&#xA;mkdir &quot;$(ProjectDir)..\Release\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetPath)&quot; &quot;$(ProjectDir)..\Release\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;&#xA;powershell -Command &quot;Compress-Archive -Path '$(ProjectDir)..\Release\SPT_Runtime', '$(ProjectDir)..\Release\BepInEx' -DestinationPath '$(ProjectDir)..\Release\ChooChoo-TraderModding-$(Version).zip' -Force&quot;" />
   </Target>
 
   <ItemGroup>

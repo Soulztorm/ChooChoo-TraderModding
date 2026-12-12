@@ -38,6 +38,10 @@ namespace TraderModding
                     if (__instance._menu != null && __instance._menu.Open)
                         return;
 
+                    // Alt + wheel cycles the stat labels instead
+                    if (Globals.statLabel != null)
+                        return;
+
                     if (Input.mouseScrollDelta.y != 0)
                     {
                         float zoomAmount = Input.mouseScrollDelta.y * 0.1f;

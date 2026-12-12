@@ -1,0 +1,3 @@
+# Raw full-res captures and the generated preview stay local, compose.py builds shots/final from them
+shots/*.png
+preview.html

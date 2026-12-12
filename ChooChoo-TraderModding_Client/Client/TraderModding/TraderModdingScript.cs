@@ -23,6 +23,24 @@ namespace TraderModding
         // The real weapon the build gets assembled onto. Read live from the screen, since it changes when
         // the user picks a different body or opens a build for another weapon.
         public Item weaponBody => __instance != null ? FieldInfos.EditBuildScreen_itemBody(__instance) : null;
+        // Vanilla's "Build can't be assembled. No suitable weapon": no fitting weapon body anywhere
+        public bool HasBuild => __instance != null && FieldInfos.EditBuildScreen_item(__instance) != null;
+
+        // The weapon body already has exactly the parts of the build (uses vanilla's check, fixed by WeaponAlreadyBuiltPatch)
+        public bool IsBuilt => __instance != null && weaponBody is Weapon body
+            && FieldInfos.EditBuildScreen_item(__instance) is Weapon build
+            && WeaponAssembler.CheckIfAlreadyBuilt(WeaponAssembler.GetInstalledMods(body), build);
+        public bool HasWeaponBody
+        {
+            get
+            {
+                if (!HasBuild) return false;
+                // Edit build from the stash: that gun is the body, the candidate list stays empty
+                if (weaponBody != null) return true;
+                Item[] bodies = FieldInfos.EditBuildScreen_acceptableWeaponBodies(__instance);
+                return bodies != null && bodies.Length > 0;
+            }
+        }
 
         TraderData traderData;
 
@@ -87,6 +105,112 @@ namespace TraderModding
             return IsLooseItem(itemToCheck);
         }
 
+        // --- Alt stat labels ---
+        // Holding Alt swaps every price tag for one stat and sorts the open dropdown best first, Alt + wheel
+        // switches the stat. Releasing Alt brings the prices back, the dropdown keeps the stat order until it closes,
+        // so you can pick by stat and then check what the top parts cost.
+        EStat lastStat = EStat.Recoil;
+        bool lastStatInitialized = false;
+        readonly List<(UnityEngine.UI.ScrollRect rect, float sensitivity)> blockedScrollRects = new List<(UnityEngine.UI.ScrollRect, float)>();
+
+        void Update()
+        {
+            if (!Globals.isOnModdingScreen || __instance == null)
+            {
+                if (Globals.statLabel != null) EndStatLabels();
+                return;
+            }
+
+            bool altHeld = TraderModdingConfig.StatLabelsOnAlt.Value && (Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt));
+
+            if (altHeld && Globals.statLabel == null)
+            {
+                if (!lastStatInitialized) { lastStat = TraderModdingConfig.StatLabelDefault.Value; lastStatInitialized = true; }
+                // Continue with the stat the open dropdown is already sorted by
+                SetStat(Globals.dropdownSortStat ?? lastStat);
+            }
+            else if (!altHeld && Globals.statLabel != null)
+            {
+                EndStatLabels();
+            }
+            else if (altHeld)
+            {
+                // A dropdown opened while Alt was already held: don't let the wheel scroll it either
+                if (blockedScrollRects.Count == 0) BlockDropdownScrolling();
+
+                float wheel = Input.mouseScrollDelta.y;
+                if (wheel != 0f)
+                {
+                    int count = Enum.GetValues(typeof(EStat)).Length;
+                    SetStat((EStat)(((int)Globals.statLabel.Value + (wheel < 0f ? 1 : count - 1)) % count));
+                }
+            }
+
+            // Entries of a dropdown opened while Alt is held come in one by one, sort once they're all there
+            if (Globals.dropdownNeedsSort && Globals.dropdownSortStat != null)
+            {
+                Globals.dropdownNeedsSort = false;
+                TraderModdingUtils.SortOpenDropdown(Globals.dropdownSortStat.Value);
+                TraderModdingUtils.UpdateDropdownHint();
+            }
+        }
+
+        void SetStat(EStat stat)
+        {
+            Globals.statLabel = lastStat = stat;
+            BlockDropdownScrolling();
+            TraderModdingUtils.RefreshAllTags();
+
+            if (Globals.openDropdown != null && Globals.openDropdown.Open)
+            {
+                Globals.dropdownSortStat = stat;
+                TraderModdingUtils.SortOpenDropdown(stat);
+            }
+            TraderModdingUtils.UpdateDropdownHint();
+        }
+
+        void EndStatLabels()
+        {
+            Globals.statLabel = null;
+            RestoreDropdownScrolling();
+            if (Globals.isOnModdingScreen)
+            {
+                TraderModdingUtils.RefreshAllTags();
+                TraderModdingUtils.UpdateDropdownHint();
+            }
+        }
+
+        void BlockDropdownScrolling()
+        {
+            var menu = __instance != null ? __instance._menu : null;
+            if (menu == null || !menu.Open)
+                return;
+
+            foreach (var rect in menu.GetComponentsInChildren<UnityEngine.UI.ScrollRect>(true))
+            {
+                if (blockedScrollRects.Any(b => b.rect == rect)) continue;
+                blockedScrollRects.Add((rect, rect.scrollSensitivity));
+                rect.scrollSensitivity = 0f;
+            }
+        }
+
+        void RestoreDropdownScrolling()
+        {
+            foreach (var (rect, sensitivity) in blockedScrollRects)
+                if (rect != null)
+                    rect.scrollSensitivity = sensitivity;
+            blockedScrollRects.Clear();
+        }
+
+        void OnDisable()
+        {
+            if (Globals.statLabel != null)
+            {
+                Globals.statLabel = null;
+                RestoreDropdownScrolling();
+            }
+        }
+
         public void UpdateModView()
         {
             if (__instance == null || !Globals.isOnModdingScreen)
@@ -95,6 +219,10 @@ namespace TraderModding
             // Can't get the checkbox for some reason
             if (Globals.checkbox_traderOnly_toggle == null || Globals.fakestash == null)
                 return;
+
+            // Prices change with every trader data refresh, the price order is rebuilt on each view update (cheap)
+            if (TraderModdingConfig.SortMode.Value == ESortMode.Price)
+                ModSorting.InvalidatePrices();
 
             // Get all usable mods on the player and not on any weapon
             Item[] playeritems_usable_mods = GetItems_Player(TraderModdingConfig.ShowAttachedItems.Value);
@@ -362,11 +490,8 @@ namespace TraderModding
                 Globals.buildCostPanelGO.SetActive(TraderModdingConfig.ShowBuildCost.Value);
             }
 
-            if (Globals.buildCostTextGO != null)
-            {
-                var panelText = Globals.buildCostTextGO.GetComponent<TextMeshProUGUI>();
-                panelText.fontSize = TraderModdingConfig.BuildCostFontSize.Value;
-            }
+            // Rows are rebuilt with the current font size
+            TraderModdingUtils.UpdateBuildCost();
         }
 
         public void RefreshEverything(bool getTraderData = true)
@@ -413,6 +538,14 @@ namespace TraderModding
 
             if (!everythingBought)
                 NotificationManager.DisplayWarningNotification("Not everything could be bought, check the missing parts.", ENotificationDurationType.Long);
+
+            // Nothing to put the parts on, the parts are in the stash now
+            if (!HasWeaponBody)
+            {
+                if (everythingBought)
+                    NotificationManager.DisplayMessageNotification("Parts bought. No fitting weapon to assemble them on.", ENotificationDurationType.Default);
+                return;
+            }
 
             __instance.TryToAssembleBuild();
         }

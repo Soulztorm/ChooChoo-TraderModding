@@ -17,6 +17,13 @@ namespace TraderModding
 
         // The real weapon body the build will be assembled onto. Changes when the user picks another body
         // or opens a build for a different weapon, so always read it live instead of caching it.
+        // The build being edited (protected field of ItemObserveScreen), null when no build is selected
+        public static readonly AccessTools.FieldRef<EditBuildScreen, Item> EditBuildScreen_item =
+            AccessTools.FieldRefAccess<EditBuildScreen, Item>("Item");
+
+        public static readonly AccessTools.FieldRef<EditBuildScreen, Item[]> EditBuildScreen_acceptableWeaponBodies =
+            AccessTools.FieldRefAccess<EditBuildScreen, Item[]>("_acceptableWeaponBodies");
+
         public static readonly AccessTools.FieldRef<EditBuildScreen, Item> EditBuildScreen_itemBody =
             AccessTools.FieldRefAccess<EditBuildScreen, Item>("_itemBody");
     }

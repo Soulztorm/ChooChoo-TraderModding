@@ -328,34 +328,23 @@ def find_barter_only_parts(db, spt_root, pmc):
     return result
 
 
-def main():
-    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--spt", default=os.path.normpath(os.path.join(repo, "..", "..", "SPT_Runtime")))
-    ap.add_argument("--base", help="profile id to clone, defaults to the first SPT Developer profile")
-    ap.add_argument("--force", action="store_true", help="write even if the SPT server seems to be running")
-    # Hardcore / restriction testing
-    ap.add_argument("--level", type=int, help="set PMC level (f.e. 10 to have the flea locked)")
-    ap.add_argument("--disable-trader", action="append", default=[], metavar="NAME_OR_ID",
-                    help="mark a trader as disabled (repeatable), f.e. --disable-trader Ragman")
-    ap.add_argument("--ban", action="append", default=[], choices=["ragfair", "trading"],
-                    help="add a permanent ban (repeatable)")
-    args = ap.parse_args()
-
-    profiles_dir = os.path.join(args.spt, "user", "profiles")
-    if server_running() and not args.force:
+def prepare_profile(spt, base_id, profile_id, scav_id, aid, name, force=False):
+    """Clones the base profile under fixed ids/name, clears dialogues etc. and wipes stash + equipment
+    (keeps pockets + secure container). Returns (db, prof, pmc, inv, stash_id, equipment_id, by_id, profiles_dir, base_path)."""
+    profiles_dir = os.path.join(spt, "user", "profiles")
+    if server_running() and not force:
         sys.exit("SPT.Server.exe is running. Stop it first (it keeps profiles in memory and would overwrite ours), or pass --force.")
 
-    db = Db(args.spt)
+    db = Db(spt)
 
     # ---------- base profile ----------
     base_path = None
     for fn in sorted(os.listdir(profiles_dir)):
-        if not fn.endswith(".json") or fn.startswith(PROFILE_ID):
+        if not fn.endswith(".json") or fn.startswith(profile_id):
             continue
         with open(os.path.join(profiles_dir, fn), encoding="utf-8") as f:
             d = json.load(f)
-        if args.base and d["info"]["id"] == args.base or not args.base and d["info"].get("edition") == "SPT Developer":
+        if base_id and d["info"]["id"] == base_id or not base_id and d["info"].get("edition") == "SPT Developer":
             base_path = os.path.join(profiles_dir, fn)
             break
     if base_path is None:
@@ -367,7 +356,7 @@ def main():
 
     # ---------- fresh ids everywhere (profile, scav, every item) ----------
     old_pid, old_sid = base["info"]["id"], base["info"]["scavId"]
-    remap = {old_pid: PROFILE_ID, old_sid: SCAV_ID}
+    remap = {old_pid: profile_id, old_sid: scav_id}
     ids = IdGen()
     for char in ("pmc", "scav"):
         for it in base["characters"].get(char, {}).get("Inventory", {}).get("items", []):
@@ -377,16 +366,16 @@ def main():
         text = text.replace(f'"{old}"', f'"{new}"')
     prof = json.loads(text)
 
-    prof["info"].update({"id": PROFILE_ID, "scavId": SCAV_ID, "aid": PROFILE_AID, "username": PROFILE_NAME})
+    prof["info"].update({"id": profile_id, "scavId": scav_id, "aid": aid, "username": name})
     for char in ("pmc", "scav"):
         c = prof["characters"].get(char)
         if not c:
             continue
-        c["aid"] = PROFILE_AID
-        c["sessionId"] = PROFILE_ID
+        c["aid"] = aid
+        c["sessionId"] = profile_id
         if "Info" in c and char == "pmc":
-            c["Info"]["Nickname"] = PROFILE_NAME
-            c["Info"]["LowerNickname"] = PROFILE_NAME.lower()
+            c["Info"]["Nickname"] = name
+            c["Info"]["LowerNickname"] = name.lower()
 
     # Clean slate for anything that references old items / state
     prof["dialogues"] = {}
@@ -396,24 +385,6 @@ def main():
     pmc["InsuredItems"] = []
     if isinstance(pmc.get("RagfairInfo"), dict):
         pmc["RagfairInfo"]["offers"] = []
-
-    # ---------- restriction switches ----------
-    restrictions = []
-    if args.level is not None:
-        exp_table = db.globals["config"]["exp"]["level"]["exp_table"]
-        lvl = max(1, min(args.level, len(exp_table)))
-        pmc["Info"]["Level"] = lvl
-        pmc["Info"]["Experience"] = sum(e["exp"] for e in exp_table[:lvl])
-        restrictions.append(f"level {lvl} (flea needs {db.globals['config']['RagFair']['minUserLevel']})")
-    for wanted in args.disable_trader:
-        tid = db.trader_id(wanted)
-        if tid is None or tid not in pmc["TradersInfo"]:
-            sys.exit(f"Unknown trader '{wanted}'")
-        pmc["TradersInfo"][tid]["disabled"] = True
-        restrictions.append(f"trader {db.trader_name(tid)} disabled")
-    ban_ids = {"ragfair": 1, "trading": 3}  # EBanType order, same on client and server
-    pmc["Info"]["Bans"] = [{"banType": ban_ids[bn], "dateTime": 4102444800} for bn in args.ban]  # ends 2100
-    restrictions += [f"{bn} ban" for bn in args.ban]
 
     # Everything examined, otherwise the build screen hides unexamined parts
     for t in db.real_items():
@@ -447,6 +418,44 @@ def main():
     inv["items"] = kept
     inv["fastPanel"] = {}
     inv["favoriteItems"] = []
+
+    return db, prof, pmc, inv, stash_id, equipment_id, by_id, profiles_dir, base_path
+
+
+def main():
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--spt", default=os.path.normpath(os.path.join(repo, "..", "..", "SPT_Runtime")))
+    ap.add_argument("--base", help="profile id to clone, defaults to the first SPT Developer profile")
+    ap.add_argument("--force", action="store_true", help="write even if the SPT server seems to be running")
+    # Hardcore / restriction testing
+    ap.add_argument("--level", type=int, help="set PMC level (f.e. 10 to have the flea locked)")
+    ap.add_argument("--disable-trader", action="append", default=[], metavar="NAME_OR_ID",
+                    help="mark a trader as disabled (repeatable), f.e. --disable-trader Ragman")
+    ap.add_argument("--ban", action="append", default=[], choices=["ragfair", "trading"],
+                    help="add a permanent ban (repeatable)")
+    args = ap.parse_args()
+
+    db, prof, pmc, inv, stash_id, equipment_id, by_id, profiles_dir, base_path = prepare_profile(
+        args.spt, args.base, PROFILE_ID, SCAV_ID, PROFILE_AID, PROFILE_NAME, args.force)
+
+    # ---------- restriction switches ----------
+    restrictions = []
+    if args.level is not None:
+        exp_table = db.globals["config"]["exp"]["level"]["exp_table"]
+        lvl = max(1, min(args.level, len(exp_table)))
+        pmc["Info"]["Level"] = lvl
+        pmc["Info"]["Experience"] = sum(e["exp"] for e in exp_table[:lvl])
+        restrictions.append(f"level {lvl} (flea needs {db.globals['config']['RagFair']['minUserLevel']})")
+    for wanted in args.disable_trader:
+        tid = db.trader_id(wanted)
+        if tid is None or tid not in pmc["TradersInfo"]:
+            sys.exit(f"Unknown trader '{wanted}'")
+        pmc["TradersInfo"][tid]["disabled"] = True
+        restrictions.append(f"trader {db.trader_name(tid)} disabled")
+    ban_ids = {"ragfair": 1, "trading": 3}  # EBanType order, same on client and server
+    pmc["Info"]["Bans"] = [{"banType": ban_ids[bn], "dateTime": 4102444800} for bn in args.ban]  # ends 2100
+    restrictions += [f"{bn} ban" for bn in args.ban]
 
     # ---------- build scenarios ----------
     b = Builder(db, IdGen(start=0x80000))

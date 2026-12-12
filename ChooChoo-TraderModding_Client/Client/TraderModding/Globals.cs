@@ -113,7 +113,7 @@ namespace TraderModding
         public static Dictionary<MongoID, int> barterStock = new Dictionary<MongoID, int>();
 
         // Parts of the current build that need buying but can't be quick bought (for the cost panel)
-        public static int itemsNotBuyableCount = 0;
+        public static List<MongoID> itemsNotBuyable = new List<MongoID>();
 
         // The main script
         public static TraderModdingScript script = null;
@@ -127,10 +127,8 @@ namespace TraderModding
         public static int euros_to_rubles = 0;
 
         // Items in use etc.
-        // All mods that exist, in the game's order and sorted by name. allmods picks one based on the config.
-        public static Item[] allmodsGameOrder = Array.Empty<Item>();
-        public static Item[] allmodsSorted = Array.Empty<Item>();
-        public static Item[] allmods => Config.TraderModdingConfig.SortAlphabetically.Value ? allmodsSorted : allmodsGameOrder;
+        // All mods that exist, in the order picked by the sort mode (see ModSorting)
+        public static Item[] allmods => ModSorting.Get(Config.TraderModdingConfig.SortMode.Value);
         public static HashSet<MongoID> itemsInUseTemplates = new HashSet<MongoID>();
         public static List<Item> itemsInUse_realItem = new List<Item>();
         public static HashSet<MongoID> itemsAvailable = new HashSet<MongoID>();
@@ -161,11 +159,28 @@ namespace TraderModding
 
         public static List<GameObject> itemsInUseOverlays = new List<GameObject>();
 
+        // Every item view that got a price tag (dropdown entries and slot views), so the Alt stat labels can redo them
+        public static Dictionary<ModdingSelectableItemView, (Item item, bool isDropdownEntry)> taggedViews = new Dictionary<ModdingSelectableItemView, (Item, bool)>();
+        // Vanilla "not in stash" / "from merchants" icons we hid under a tag, so a tag redo can bring them back
+        public static Dictionary<ModdingSelectableItemView, (bool notAvailable, bool fromMerchants)> hiddenVanillaIcons = new Dictionary<ModdingSelectableItemView, (bool, bool)>();
+        // Stat shown instead of the price while Alt is held, null = prices
+        public static EStat? statLabel = null;
+
+        // Open dropdown: Alt sorts it by a stat, the order stays until it closes
+        public static EFT.UI.WeaponModding.DropDownMenu openDropdown = null;
+        public static EStat? dropdownSortStat = null;
+        public static bool dropdownNeedsSort = false;
+        public static TMPro.TextMeshProUGUI dropdownHint = null;
+
         public static GameObject buildCostPanelGO = null;
+        // Container of the build cost rows (see TraderModdingUtils.UpdateBuildCost) and the font of the screen's buttons
         public static GameObject buildCostTextGO = null;
+        public static TMPro.TMP_FontAsset buildCostFont = null;
+        public static Material buildCostFontMaterial = null;
 
         public static CanvasGroup detachButtonCanvasGroup = null;
         public static CanvasGroup quickbuyButtonCanvasGroup = null;
         public static TMPro.TextMeshProUGUI quickbuyLabel = null;
+        public static bool quickbuyHovered = false;
     }
 }

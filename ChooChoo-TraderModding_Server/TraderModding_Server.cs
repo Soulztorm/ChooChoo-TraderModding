@@ -207,10 +207,6 @@ public class TraderModdingCallback(
     JsonUtil jsonUtil)
 {
     /// <summary>
-    /// Cheapest flea offer for a template that the player can actually buy a single piece of, for money only.
-    /// Trader offers are skipped, those are handled by the normal trader purchase path.
-    /// </summary>
-    /// <summary>
     /// SPT's optional tiered flea (ragfair.json tieredFlea): items unlock by player level, per template or base class.
     /// SPT only flags the offers it hands out for flea searches, the raw offers and the buy path don't check it,
     /// so without this the mod showed and bought offers the player can't buy on the flea yet.
@@ -243,21 +239,7 @@ public class TraderModdingCallback(
 
         foreach (var offer in offers)
         {
-            if (offer.CreatedBy == OfferCreator.Trader) continue;
-            if (offer.User?.Id == sessionId) continue;                                  // own offer
-            if (offer.Locked == true) continue;
-            if (offer.Quantity <= 0) continue;
-            if (offer.EndTime.HasValue && offer.EndTime.Value <= now) continue;
-            if (offer.SellInOnePiece == true && offer.Quantity > 1) continue;            // can't buy just one
-            if (offer.Items == null || offer.Items.Count == 0 || offer.Items[0].Template != tpl) continue;
-
-            var requirements = offer.Requirements?.ToList();
-            if (requirements == null || requirements.Count != 1) continue;
-            var requirement = requirements[0];
-            if (!_money.ContainsKey(requirement.TemplateId) || requirement.Count is not > 0) continue;
-
-            // RequirementsCost is the rouble value, fall back to the raw count for roubles
-            double rubles = offer.RequirementsCost ?? (requirement.TemplateId == Money.ROUBLES ? requirement.Count.Value : double.MaxValue);
+            if (!TryGetBuyableFleaCost(offer, sessionId, now, out MongoId offerTpl, out double rubles) || offerTpl != tpl) continue;
             if (rubles < bestRubles)
             {
                 bestRubles = rubles;
@@ -266,6 +248,51 @@ public class TraderModdingCallback(
         }
 
         return best;
+    }
+
+    /// <summary>
+    /// Cheapest buyable offer per template, from one pass over all offers. Asking per template is slow on SPT before
+    /// 4.1.6: its offers-by-template lookup scans every offer on the flea, and we'd ask for every mod in the game.
+    /// </summary>
+    private Dictionary<MongoId, RagfairOffer> GetCheapestFleaOffers(MongoId sessionId, long now)
+    {
+        var best = new Dictionary<MongoId, (RagfairOffer offer, double rubles)>();
+        List<RagfairOffer> offers;
+        try { offers = ragfairOfferService.GetOffers(); }
+        catch { return new Dictionary<MongoId, RagfairOffer>(); }
+
+        foreach (var offer in offers)
+        {
+            if (!TryGetBuyableFleaCost(offer, sessionId, now, out MongoId tpl, out double rubles)) continue;
+            if (!best.TryGetValue(tpl, out var current) || rubles < current.rubles)
+                best[tpl] = (offer, rubles);
+        }
+
+        return best.ToDictionary(kv => kv.Key, kv => kv.Value.offer);
+    }
+
+    /// <summary>A flea offer the player can buy a single piece of, for money only. Trader offers are handled by the trader path.</summary>
+    private static bool TryGetBuyableFleaCost(RagfairOffer offer, MongoId sessionId, long now, out MongoId tpl, out double rubles)
+    {
+        tpl = default;
+        rubles = double.MaxValue;
+        if (offer.CreatedBy == OfferCreator.Trader) return false;
+        if (offer.User?.Id == sessionId) return false;                                  // own offer
+        if (offer.Locked == true) return false;
+        if (offer.Quantity <= 0) return false;
+        if (offer.EndTime.HasValue && offer.EndTime.Value <= now) return false;
+        if (offer.SellInOnePiece == true && offer.Quantity > 1) return false;            // can't buy just one
+        if (offer.Items == null || offer.Items.Count == 0) return false;
+
+        var requirements = offer.Requirements?.ToList();
+        if (requirements == null || requirements.Count != 1) return false;
+        var requirement = requirements[0];
+        if (!_money.ContainsKey(requirement.TemplateId) || requirement.Count is not > 0) return false;
+
+        tpl = offer.Items[0].Template;
+        // RequirementsCost is the rouble value, fall back to the raw count for roubles
+        rubles = offer.RequirementsCost ?? (requirement.TemplateId == Money.ROUBLES ? requirement.Count.Value : double.MaxValue);
+        return true;
     }
 
     private static string GetFleaCostString(RagfairOffer offer)
@@ -565,6 +592,7 @@ public class TraderModdingCallback(
             var templates = templateTable.Items;
             long now = timeUtil.GetTimeStamp();
             int playerLevel = pmcData.Info?.Level ?? 0;
+            var cheapestOffers = GetCheapestFleaOffers(sessionId, now);
 
             foreach (var titem in templates.Values)
             {
@@ -582,8 +610,7 @@ public class TraderModdingCallback(
                 ModInfoData mac;
 
                 // Prefer the real cheapest offer currently on the flea, that's what quick buy will purchase
-                var offer = GetCheapestFleaOffer(tplId, sessionId, now);
-                if (offer != null)
+                if (cheapestOffers.TryGetValue(tplId, out var offer))
                 {
                     mac = new ModInfoData()
                     {
