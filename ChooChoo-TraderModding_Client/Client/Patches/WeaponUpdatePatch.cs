@@ -1,4 +1,4 @@
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using EFT.UI;
 using HarmonyLib;
 using System.Reflection;

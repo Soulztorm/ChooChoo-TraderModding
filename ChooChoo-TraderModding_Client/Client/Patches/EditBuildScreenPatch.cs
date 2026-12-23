@@ -2,12 +2,12 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Threading.Tasks;
-using SPT.Reflection.Patching;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using SPTushonka.Reflection.Il2Cpp;
+using SPTushonka.Reflection.Patching;
 using EFT.UI;
 using HarmonyLib;
 using UnityEngine;
-using UnityEngine.Events;
 using UnityEngine.UI;
 using TMPro;
 using UnityEngine.EventSystems;
@@ -32,7 +32,7 @@ namespace TraderModding
             
 
             Globals.checkbox_availableOnly_toggle = __instance._onlyAvailableToggle;
-            if (Globals.checkbox_availableOnly_toggle == null) { ConsoleScreen.LogError("Couldn't get checkbox for onlyAvailableItems"); return; }
+            if (Globals.checkbox_availableOnly_toggle == null) { ModLog.Error("Couldn't get checkbox for onlyAvailableItems"); return; }
 
             // Clone the existing checkbox and parent it to the toggle group
             GameObject onlyTradersCheckbox = GameObject.Instantiate(Globals.checkbox_availableOnly_toggle.gameObject, Globals.checkbox_availableOnly_toggle.transform.parent, false);
@@ -52,11 +52,11 @@ namespace TraderModding
             // Listeners for only trader checkbox
             Globals.checkbox_traderOnly_toggle = onlyTradersCheckbox.GetComponent<Toggle>();
             Globals.checkbox_traderOnly_toggle.isOn = TraderModdingConfig.DefaultToTraderOnly.Value;
-            Globals.checkbox_traderOnly_toggle.onValueChanged.AddListener(new UnityAction<bool>(Globals.script.ToggleTradersOnlyView));
+            Globals.checkbox_traderOnly_toggle.onValueChanged.AddListener(new Action<bool>(Globals.script.ToggleTradersOnlyView));
 
             // Replace original only available listener with ours
             Globals.checkbox_availableOnly_toggle.onValueChanged.RemoveAllListeners();
-            Globals.checkbox_availableOnly_toggle.onValueChanged.AddListener(new UnityAction<bool>(Globals.script.ToggleOnlyAvailableView));
+            Globals.checkbox_availableOnly_toggle.onValueChanged.AddListener(new Action<bool>(Globals.script.ToggleOnlyAvailableView));
 
 
 
@@ -93,7 +93,7 @@ namespace TraderModding
             
             // Clone a button to detach used items
             ButtonWithHint assembleButton = __instance._assembleButton;
-            if (assembleButton == null) { ConsoleScreen.LogError("Couldn't get assemble button to clone"); return; }
+            if (assembleButton == null) { ModLog.Error("Couldn't get assemble button to clone"); return; }
 
             // Instantiate and parent
             GameObject detachItemsButton = GameObject.Instantiate(assembleButton.gameObject, assembleButton.transform.parent, false);
@@ -108,23 +108,17 @@ namespace TraderModding
             ButtonWithHint detachButtonWithHint = detachItemsButton.GetComponent<ButtonWithHint>();
             Button detachButton = detachButtonWithHint._button;
             detachButton.onClick.RemoveAllListeners();
-            detachButton.onClick.AddListener(Globals.script.TryToDetachInUseItems);
+            detachButton.onClick.AddListener(new Action(Globals.script.TryToDetachInUseItems));
             
-            Image detachBG = detachButton.gameObject.GetComponent<Image>();
-            detachBG.color = Color.yellow;
-
-            Transform detachIcon = detachButton.transform.Find("Icon");
-            if (detachIcon != null) {
-                detachIcon.localPosition = Vector3.zero;
-                detachIcon.localRotation = Quaternion.Euler(0, 0, 180);
-                detachIcon.gameObject.GetComponent<Image>().color = new Color(0.75f, 1f, 0.5f, 1.0f);
-            }
+            Globals.detachButtonIcon = BuildCostPanelStyle.SetIcon(detachButton, Icons.Detach);
+            if (Globals.detachButtonIcon != null)
+                Globals.vanillaIconColor = Globals.detachButtonIcon.color;
 
             TextMeshProUGUI detachLabel = detachButtonWithHint._label;
             detachLabel.text = "DETACH MODS IN USE";
             
             Globals.detachButtonCanvasGroup = detachItemsButton.GetComponent<CanvasGroup>();
-            Globals.detachButtonCanvasGroup.alpha = 0.5f;
+            TraderModdingUtils.SetDetachButton(false);
             
             
             
@@ -139,18 +133,11 @@ namespace TraderModding
             ButtonWithHint quickbuyButtonWithHint = quickbuyButton.GetComponent<ButtonWithHint>();
             Button quickBuyButton = quickbuyButtonWithHint._button;
             quickBuyButton.onClick.RemoveAllListeners();
-            quickBuyButton.onClick.AddListener(Globals.script.TryToBuyItems);
+            quickBuyButton.onClick.AddListener(new Action(Globals.script.TryToBuyItems));
             
-            Image background = quickBuyButton.gameObject.GetComponent<Image>();
-            background.color = new  Color(0.5f, 0.7f, 0.4f, 1.0f);
-
-            Transform iconT = quickBuyButton.transform.Find("Icon");
-            if (iconT != null) {
-                iconT.localPosition = Vector3.zero;
-                Image icon = iconT.gameObject.GetComponent<Image>();
-                icon.sprite = EFTHardSettings.Instance.StaticIcons.DialogLineSprites[DialogLineTemplate.EDialogLineIconType.ShoppingCart];
-                icon.color = new Color(0.5f, 1f, 0.3f, 1.0f);
-            }
+            Globals.quickbuyButtonIcon = BuildCostPanelStyle.SetIcon(quickBuyButton, Icons.Cart);
+            Globals.quickbuyButtonBackground = quickBuyButton.gameObject.GetComponent<Image>();
+            Globals.vanillaButtonColor = Globals.quickbuyButtonBackground.color;
 
             // The button label stays visible as a line under the button inside the panel (as a hover hint it hung
             // out of the panel). The hint label opts out of layouts, so opt it back in for the panel's layout group.
@@ -178,7 +165,7 @@ namespace TraderModding
             TraderModdingUtils.UpdateQuickBuyLabel();
 
             Globals.quickbuyButtonCanvasGroup = quickbuyButton.GetComponent<CanvasGroup>();
-            Globals.quickbuyButtonCanvasGroup.alpha = 0.4f;
+            TraderModdingUtils.SetQuickBuyButton(false);
 
             
             
@@ -191,7 +178,7 @@ namespace TraderModding
             ModSorting.SetAllMods(itemFactoryClass.CreateAllModsEver());
 
             // Create a fake stash to hold a pool of fake available items, we move mods in here when they should show up in the modding screen
-            Globals.fakestash = itemFactoryClass.CreateFakeStash();
+            Globals.fakestash = itemFactoryClass.CreateFakeStash(new Il2CppSystem.Nullable<MongoID>());
             Globals.fakestash.Grids[0] = new CornucopiaGrid(Guid.NewGuid().ToString(), 30, 1, true, Array.Empty<ItemFilter>(),  Globals.fakestash);
             Globals.fakestashTraderController = new ItemController( Globals.fakestash, "TraderModdingStash", Guid.NewGuid().ToString(), false);
             
@@ -226,8 +213,8 @@ namespace TraderModding
             Globals.isOnModdingScreen = true;
 
             // _profile is assigned at the start of Show, so it's reliably there now
-            Globals.profile = FieldInfos.EditBuildScreen_profile(__instance);
-            if (Globals.profile == null) { ConsoleScreen.LogError("[TraderModding] profile == null"); }
+            Globals.profile = __instance._profile;
+            if (Globals.profile == null) { ModLog.Error("[TraderModding] profile == null"); }
 
             if (Globals.onlyAvailableWasOn)
             {
@@ -240,7 +227,7 @@ namespace TraderModding
             if (Globals.buildCostTextGO == null && Globals.buildCostPanelGO != null)
             {
                 // Rows container below the caption bar, filled by TraderModdingUtils.UpdateBuildCost
-                Globals.buildCostTextGO = new GameObject("BuildCostRows", typeof(RectTransform));
+                Globals.buildCostTextGO = TraderModdingUtils.NewUIObject("BuildCostRows");
                 Globals.buildCostTextGO.transform.SetParent(Globals.buildCostPanelGO.transform, false);
                 Globals.buildCostTextGO.transform.SetSiblingIndex(1);
                 VerticalLayoutGroup rowsLayout = Globals.buildCostTextGO.AddComponent<VerticalLayoutGroup>();
@@ -276,13 +263,12 @@ namespace TraderModding
             if (Globals.checkbox_availableOnly_toggle != null)
                 Globals.onlyAvailableWasOn = Globals.checkbox_availableOnly_toggle.isOn;
             Globals.itemsOnGun.Clear();
-            Globals.itemsInUseTemplates.Clear();
             Globals.barterInfo.Clear();
             Globals.barterStock.Clear();
-            Globals.itemsInUse_realItem.Clear();
-            Globals.looseModsWithChildren.Clear();
-            Globals.itemsAvailableViaLooseParent.Clear();
-            Globals.itemsAvailable.Clear();
+            Globals.looseParts.Clear();
+            Globals.partsInUse.Clear();
+            Globals.buildParts = null;
+            Globals.dropdownParts = null;
             Globals.traderModInfo.Clear();
 
             TraderModdingUtils.ClearBuyAndDetachItems();
@@ -295,6 +281,112 @@ namespace TraderModding
         }
     }
 
+    // The gun may need more cells once it's built, move it out of the way of its neighbours first
+    public class EditBuildScreenMakeRoomPatch : ModulePatch
+    {
+        // Assembling again from in here, after the move
+        internal static bool assemblingAfterMove;
+
+        protected override MethodBase GetTargetMethod()
+        {
+            return AccessTools.FirstMethod(typeof(WeaponAssembler),
+                x => x.Name == nameof(WeaponAssembler.Assemble));
+        }
+
+        [PatchPrefix]
+        public static bool Prefix(Weapon itemBody, Weapon buildWeapon, InventoryController inventoryController,
+            Il2CppSystem.Collections.Generic.IEnumerable<Item> playerItems, ref Il2CppSystem.Threading.Tasks.Task<bool> __result)
+        {
+            if (assemblingAfterMove)
+                return true;
+
+            try
+            {
+                List<Mod> blocking = TradePlaces.FindBlocking(itemBody, buildWeapon);
+                if (blocking.Count == 0 && FindRoom(itemBody, buildWeapon, out _, out _) == null)
+                    return true;
+
+                var assembled = new Il2CppSystem.Threading.Tasks.TaskCompletionSource<bool>();
+                __result = assembled.Task;
+                MoveAndAssemble(itemBody, buildWeapon, inventoryController, playerItems, blocking, assembled);
+                return false;
+            }
+            catch (Exception e)
+            {
+                ModLog.Error("[TraderModding] Preparing the gun for assembling failed: " + e);
+                return true;
+            }
+        }
+
+        static GridItemAddress FindRoom(Weapon itemBody, Weapon buildWeapon, out Vector2Int shift, out bool nextToIt)
+        {
+            shift = Vector2Int.zero;
+            nextToIt = true;
+            return TraderModdingConfig.MakeRoomForGun.Value ? MakeRoom.FindRoom(itemBody, buildWeapon, out shift, out nextToIt) : null;
+        }
+
+        static async void MoveAndAssemble(Weapon itemBody, Weapon buildWeapon, InventoryController inventoryController,
+            Il2CppSystem.Collections.Generic.IEnumerable<Item> playerItems, List<Mod> blocking,
+            Il2CppSystem.Threading.Tasks.TaskCompletionSource<bool> assembled)
+        {
+            bool success = false;
+            bool moved = false;
+            ItemAddress before = itemBody.CurrentAddress;
+            List<(Mod mod, ItemAddress from)> takenOff = new List<(Mod mod, ItemAddress from)>();
+            try
+            {
+                if (blocking.Count > 0)
+                {
+                    takenOff = await TradePlaces.TakeOff(blocking, inventoryController);
+
+                    // The game picks the parts from this list, they have to be in there now
+                    var items = new Il2CppSystem.Collections.Generic.List<Item>(playerItems);
+                    foreach (var part in takenOff)
+                        if (!items.Contains(part.mod))
+                            items.Add(part.mod);
+                    playerItems = items.Cast<Il2CppSystem.Collections.Generic.IEnumerable<Item>>();
+                }
+
+                // Only now, the parts above may be where the gun wants to go
+                GridItemAddress to = FindRoom(itemBody, buildWeapon, out Vector2Int shift, out bool nextToIt);
+
+                // If the move doesn't work the game still gets to try, and shows its own error
+                moved = to != null && await MakeRoom.Move(itemBody, to, inventoryController);
+
+                Il2CppSystem.Threading.Tasks.Task<bool> assembling;
+                assemblingAfterMove = true;
+                try { assembling = WeaponAssembler.Assemble(itemBody, buildWeapon, inventoryController, playerItems); }
+                finally { assemblingAfterMove = false; }
+                success = await assembling.AsManaged();
+
+                if (moved && success)
+                    MakeRoom.Announce(itemBody, shift, nextToIt);
+            }
+            catch (Exception e)
+            {
+                ModLog.Error("[TraderModding] Assembling after preparing the gun failed: " + e);
+            }
+
+            try
+            {
+                // Nothing built (f.e. parts that don't go together), so everything goes back to where it was
+                if (moved && !success)
+                    await MakeRoom.Move(itemBody, before, inventoryController);
+                if (!success)
+                    await TradePlaces.PutBack(takenOff, inventoryController);
+            }
+            catch (Exception e)
+            {
+                ModLog.Error("[TraderModding] Putting everything back failed: " + e);
+            }
+            finally
+            {
+                // The build screen stays blocked until it gets an answer
+                assembled.TrySetResult(success);
+            }
+        }
+    }
+
     public class EditBuildScreenAssembledWeaponPatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod()
@@ -304,12 +396,16 @@ namespace TraderModding
         }
 
         [PatchPostfix]
-        public static async void Postfix(Task<bool> __result)
+        public static async void Postfix(Il2CppSystem.Threading.Tasks.Task<bool> __result)
         {
+            // The outer call is the one that reports back
+            if (EditBuildScreenMakeRoomPatch.assemblingAfterMove)
+                return;
+
             if (Globals.isOnModdingScreen && Globals.script != null)
             {
                 bool assembled;
-                try { assembled = await __result; }
+                try { assembled = await __result.AsManaged(); }
                 catch { return; }
 
                 if (assembled && Globals.isOnModdingScreen)
@@ -324,45 +420,40 @@ namespace TraderModding
         }
     }
 
-    // Vanilla's "is this build already assembled" check counts the installed parts, but compares against the number of
-    // distinct part types. Any build with two identical parts (two of the same rail, mount, ...) can never count as built,
-    // so the green "press Assemble" banner stays up on a finished gun and Assemble runs again for nothing.
-    // Compare the parts as a multiset of templates instead.
-    public class WeaponAlreadyBuiltPatch : ModulePatch
+    // The game only checks if you have any of a part, not how many the build needs. With one sight for two slots it said that
+    // all parts are there, and "assembled" the gun without the second one, over and over.
+    public class MissingPartsPatch : ModulePatch
     {
         protected override MethodBase GetTargetMethod()
         {
-            return AccessTools.Method(typeof(WeaponAssembler), nameof(WeaponAssembler.CheckIfAlreadyBuilt));
+            return AccessTools.Method(typeof(EditBuildScreen), nameof(EditBuildScreen.GetMissingBuildItems));
         }
 
-        [PatchPrefix]
-        public static bool Prefix(IEnumerable<Item> installedMods, Weapon assemblingWeapon, ref bool __result)
+        [PatchPostfix]
+        public static void Postfix(EditBuildScreen __instance, Il2CppSystem.Collections.Generic.List<Item> __result)
         {
-            __result = false;
-            if (assemblingWeapon == null || installedMods == null)
-                return false;
-
-            Dictionary<MongoID, int> installed = new Dictionary<MongoID, int>();
-            int remaining = 0;
-            foreach (Item mod in installedMods)
+            try
             {
-                installed.TryGetValue(mod.TemplateId, out int n);
-                installed[mod.TemplateId] = n + 1;
-                remaining++;
-            }
+                if (__result == null || !(__instance.Item is Weapon build)) return;
 
-            foreach (Slot slot in assemblingWeapon.AllSlots)
+                // What the assembler picks from: directly in the stash or in a case in there, and not locked
+                List<Item> loose = new List<Item>();
+                var stash = __instance._playerItems;
+                for (int i = 0; stash != null && i < stash.Count; i++)
+                    if (stash[i] is Mod part && part.PinLockState != EItemPinLockState.Locked && TraderModdingScript.IsLooseItem(part))
+                        loose.Add(part);
+
+                HashSet<MongoID> known = new HashSet<MongoID>();
+                for (int i = 0; i < __result.Count; i++)
+                    known.Add(__result[i].Id);
+                foreach (Item part in new BuildParts(build, __instance._itemBody, loose, Array.Empty<Item>()).Missing())
+                    if (known.Add(part.Id))
+                        __result.Add(part);
+            }
+            catch (Exception e)
             {
-                if (!(slot.ContainedItem is Mod mod))
-                    continue;
-                if (!installed.TryGetValue(mod.TemplateId, out int n) || n == 0)
-                    return false;
-                installed[mod.TemplateId] = n - 1;
-                remaining--;
+                ModLog.Error("[TraderModding] Counting the missing parts failed: " + e);
             }
-
-            __result = remaining == 0;
-            return false;
         }
     }
 
@@ -389,6 +480,8 @@ namespace TraderModding
     // The quick buy label's top line brightens while the mouse is over the button (see UpdateQuickBuyLabel)
     public class HoverLabelFade : MonoBehaviour, UnityEngine.EventSystems.IPointerEnterHandler, UnityEngine.EventSystems.IPointerExitHandler
     {
+        public HoverLabelFade(System.IntPtr pointer) : base(pointer) { }
+
         public TextMeshProUGUI label;
 
         public void SetHovered(bool hovered)
@@ -435,13 +528,13 @@ namespace TraderModding
         public static void AddCaptionAndFrame(EditBuildScreen screen, GameObject panel)
         {
             // Caption bar like the game's windows ("Caption Panel"), text in the buttons' font
-            GameObject caption = new GameObject("Caption", typeof(RectTransform), typeof(Image));
+            GameObject caption = TraderModdingUtils.NewUIImage("Caption");
             caption.transform.SetParent(panel.transform, false);
             caption.GetComponent<Image>().color = captionColor;
             LayoutElement captionLayout = caption.AddComponent<LayoutElement>();
             captionLayout.minHeight = captionLayout.preferredHeight = 18f;
 
-            GameObject captionText = new GameObject("Text", typeof(RectTransform));
+            GameObject captionText = TraderModdingUtils.NewUIObject("Text");
             captionText.transform.SetParent(caption.transform, false);
             RectTransform captionTextRect = captionText.GetComponent<RectTransform>();
             captionTextRect.anchorMin = Vector2.zero;
@@ -469,6 +562,19 @@ namespace TraderModding
             caption.AddComponent<BuildCostPanelDrag>().screen = screen;
         }
 
+        public static Image SetIcon(Button button, Sprite sprite)
+        {
+            Transform icon = button.transform.Find("Icon");
+            if (icon == null) return null;
+            Image image = icon.GetComponent<Image>();
+            image.sprite = sprite;
+            RectTransform rect = image.rectTransform;
+            rect.localPosition = Vector3.zero;
+            rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, 32f);
+            rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 32f);
+            return image;
+        }
+
         // Fixed spot right under the save / assemble buttons, as wide as the NEW BUILD / OPEN... buttons
         public static void PlaceBuildCostPanel(EditBuildScreen screen)
         {
@@ -479,8 +585,9 @@ namespace TraderModding
             if (context == null || bottom == null) return;
 
             Canvas.ForceUpdateCanvases();
-            Vector3[] contextCorners = new Vector3[4];
-            Vector3[] bottomCorners = new Vector3[4];
+            // Has to be the game's own array type, a C# array would be copied and stay empty
+            Il2CppStructArray<Vector3> contextCorners = new Il2CppStructArray<Vector3>(4);
+            Il2CppStructArray<Vector3> bottomCorners = new Il2CppStructArray<Vector3>(4);
             context.GetWorldCorners(contextCorners);
             bottom.GetWorldCorners(bottomCorners);
 
@@ -494,9 +601,9 @@ namespace TraderModding
             if (buttonsPanel != null && buttonsPanel.parent == panel.parent && panel.GetSiblingIndex() > buttonsPanel.GetSiblingIndex())
                 panel.SetSiblingIndex(buttonsPanel.GetSiblingIndex());
 
-            // Top left corner below the bottom buttons with room for their hover labels, in line with the left buttons,
+            // Top left corner below the bottom buttons, their hover labels sit right in the middle of the gap, in line with the left buttons,
             // plus wherever the user dragged it (stored in the panel's own units so it survives resolution changes)
-            float gap = 20f * panel.lossyScale.y;
+            float gap = 27f * panel.lossyScale.y;
             Vector2 offset = TraderModdingConfig.BuildCostPanelOffset.Value;
             panel.position = new Vector3(contextCorners[0].x + offset.x * panel.lossyScale.x,
                 bottomCorners[0].y - gap + offset.y * panel.lossyScale.y, panel.position.z);
@@ -505,28 +612,31 @@ namespace TraderModding
 
     internal class BuildCostPanelDrag : MonoBehaviour, IBeginDragHandler, IDragHandler, IEndDragHandler, IPointerClickHandler
     {
+        public BuildCostPanelDrag(System.IntPtr pointer) : base(pointer) { }
+
         public EditBuildScreen screen;
         Vector3 grabOffset;
 
         RectTransform Panel => Globals.buildCostPanelGO != null ? Globals.buildCostPanelGO.GetComponent<RectTransform>() : null;
 
-        bool ToWorld(PointerEventData eventData, out Vector3 world)
+        bool ToWorld(PointerEventData eventData, Vector2 screenPosition, out Vector3 world)
         {
             world = Vector3.zero;
             RectTransform panel = Panel;
             return panel != null && RectTransformUtility.ScreenPointToWorldPointInRectangle(
-                (RectTransform)panel.parent, eventData.position, eventData.pressEventCamera, out world);
+                (RectTransform)panel.parent, screenPosition, eventData.pressEventCamera, out world);
         }
 
         public void OnBeginDrag(PointerEventData eventData)
         {
-            if (ToWorld(eventData, out Vector3 world))
+            // Where the button went down, the drag only starts after the mouse moved a bit
+            if (ToWorld(eventData, eventData.pressPosition, out Vector3 world))
                 grabOffset = Panel.position - world;
         }
 
         public void OnDrag(PointerEventData eventData)
         {
-            if (!ToWorld(eventData, out Vector3 world)) return;
+            if (!ToWorld(eventData, eventData.position, out Vector3 world)) return;
             RectTransform panel = Panel;
             panel.position = new Vector3(world.x + grabOffset.x, world.y + grabOffset.y, panel.position.z);
         }

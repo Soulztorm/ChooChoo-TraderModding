@@ -129,15 +129,15 @@ namespace TraderModding
         // Items in use etc.
         // All mods that exist, in the order picked by the sort mode (see ModSorting)
         public static Item[] allmods => ModSorting.Get(Config.TraderModdingConfig.SortMode.Value);
-        public static HashSet<MongoID> itemsInUseTemplates = new HashSet<MongoID>();
-        public static List<Item> itemsInUse_realItem = new List<Item>();
-        public static HashSet<MongoID> itemsAvailable = new HashSet<MongoID>();
+        // Your parts that can go onto the gun right away (without the ones on it), and the ones attached to something
+        public static List<Item> looseParts = new List<Item>();
+        public static List<Item> partsInUse = new List<Item>();
         public static HashSet<MongoID> itemsOnGun = new HashSet<MongoID>();
 
-        // Loose mods in the stash that have other mods attached (f.e. muzzle brake + suppressor)
-        public static List<CompoundItem> looseModsWithChildren = new List<CompoundItem>();
-        // Templates attached to such loose mods that the vanilla assembler would take along with the parent for the current build
-        public static HashSet<MongoID> itemsAvailableViaLooseParent = new HashSet<MongoID>();
+        // Which slots of the build are covered by them
+        public static BuildParts buildParts = null;
+        // Same without the part in the slot of the open dropdown, that one gets free when another one is picked
+        public static BuildParts dropdownParts = null;
 
         public static List<MongoID> itemsToBuy = new List<MongoID>();
         public static List<MongoID> itemsToDetach = new List<MongoID>();
@@ -179,7 +179,11 @@ namespace TraderModding
         public static Material buildCostFontMaterial = null;
 
         public static CanvasGroup detachButtonCanvasGroup = null;
+        public static Image detachButtonIcon = null;
+        // What the game's own buttons have
+        public static Color vanillaIconColor = Color.white, vanillaButtonColor = Color.white;
         public static CanvasGroup quickbuyButtonCanvasGroup = null;
+        public static Image quickbuyButtonIcon = null, quickbuyButtonBackground = null;
         public static TMPro.TextMeshProUGUI quickbuyLabel = null;
         public static bool quickbuyHovered = false;
     }

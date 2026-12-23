@@ -203,28 +203,17 @@ public class TraderModdingCallback(
     RagfairPriceService ragfairPriceService,
     RagfairServerHelper ragfairServerHelper,
     RagfairOfferService ragfairOfferService,
+    RagfairLevelService ragfairLevelService,
     TimeUtil timeUtil,
     JsonUtil jsonUtil)
 {
     /// <summary>
-    /// SPT's optional tiered flea (ragfair.json tieredFlea): items unlock by player level, per template or base class.
-    /// SPT only flags the offers it hands out for flea searches, the raw offers and the buy path don't check it,
-    /// so without this the mod showed and bought offers the player can't buy on the flea yet.
+    /// Items (or their handbook category) can need a higher player level to trade on the flea.
+    /// SPT refuses to sell those, so don't show or buy them either.
     /// </summary>
-    private bool IsTieredFleaLocked(MongoId tpl, int playerLevel)
+    private bool IsFleaLevelLocked(MongoId tpl, int playerLevel)
     {
-        var tiered = ragfairConfig.TieredFlea;
-        if (tiered == null || !tiered.Enabled) return false;
-
-        if (tiered.UnlocksTpl != null && tiered.UnlocksTpl.TryGetValue(tpl, out int tplLevel))
-            return playerLevel < tplLevel;
-
-        if (tiered.UnlocksType == null) return false;
-        int highest = 0;
-        foreach (var (baseClass, level) in tiered.UnlocksType)
-            if (level > highest && itemHelper.IsOfBaseclass(tpl, baseClass))
-                highest = level;
-        return playerLevel < highest;
+        return ragfairLevelService.Enabled && ragfairLevelService.IsTemplateLocked(tpl, playerLevel, out _);
     }
 
     private RagfairOffer? GetCheapestFleaOffer(MongoId tpl, MongoId sessionId, long now)
@@ -345,7 +334,7 @@ public class TraderModdingCallback(
             foreach (var tplString in request.Tpls.Distinct())
             {
                 if (!MongoId.IsValidMongoId(tplString)) continue;
-                if (IsTieredFleaLocked(new MongoId(tplString), playerLevel)) continue;
+                if (IsFleaLevelLocked(new MongoId(tplString), playerLevel)) continue;
                 var offer = GetCheapestFleaOffer(new MongoId(tplString), sessionId, now);
                 if (offer == null) continue;
 
@@ -604,7 +593,7 @@ public class TraderModdingCallback(
                     !IsModTemplate(titem, templates) ||
                     !itemHelper.IsOfBaseclass(tplId, BaseClasses.MOD) ||
                     !ragfairServerHelper.IsItemValidRagfairItem(new KeyValuePair<bool, TemplateItem?>(itemHelper.IsValidItem(tplId), titem)) ||
-                    IsTieredFleaLocked(tplId, playerLevel))
+                    IsFleaLevelLocked(tplId, playerLevel))
                     continue;
                 
                 ModInfoData mac;

@@ -1,6 +1,6 @@
 using System.Linq;
 using System.Reflection;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using EFT.InventoryLogic;
 using EFT.UI.WeaponModding;
 using HarmonyLib;
@@ -24,13 +24,13 @@ namespace TraderModding
         }
 
         [PatchPostfix]
-        private static void PostFix(DropDownMenu __instance, Item item, ref RectTransform container)
+        private static void PostFix(DropDownMenu __instance, Item item, RectTransform container)
         {
             if (container == null || container.childCount == 0) return;
             Transform lastChild = container.transform.GetChild(container.transform.childCount - 1);
 
             ModdingSelectableItemView modItemView = lastChild.GetComponent<ModdingSelectableItemView>();
-            if (modItemView == null) { ConsoleScreen.LogError("Couldn't find modItemView"); return; }
+            if (modItemView == null) { ModLog.Error("Couldn't find modItemView"); return; }
 
             // Remove the old tag, in case it comes from the pool where the slot icon was in before
             TraderModdingUtils.RemoveExistingPriceTag(modItemView);
@@ -72,7 +72,7 @@ namespace TraderModding
 
 
             Image colorPanel = modItemView.ColorPanel;
-            if (colorPanel == null) { ConsoleScreen.LogError("Couldn't create background color panel"); return; }
+            if (colorPanel == null) { ModLog.Error("Couldn't create background color panel"); return; }
 
             // Add the highlight background
             GameObject colorPanelCopy = GameObject.Instantiate(colorPanel.gameObject);
@@ -94,6 +94,7 @@ namespace TraderModding
                 RectTransform borderRect = borderImg.gameObject.GetComponent<RectTransform>();
                 borderImg.color = new Color(0.2863f, 0.3176f, 0.3294f, 1f);
                 borderImg.type = Image.Type.Sliced;
+                borderImg.pixelsPerUnitMultiplier = 1f;
                 borderRect.localScale = new Vector3(1.0f, 1.0f, 1.0f);
 
                 // I can't for the life of me find the border shadow reference in the assembly, so find it by transform :/
@@ -138,7 +139,7 @@ namespace TraderModding
         [PatchPostfix]
         private static void PostFix(ModdingScreenSlotView __instance, Item item)
         {
-            Slot slot = (Slot)FieldInfos.ModdingScreenSlotView_slot.GetValue(__instance);
+            Slot slot = __instance._slot;
             if (slot == null || slot.ContainedItem == null)
                 return;
 
@@ -185,16 +186,10 @@ namespace TraderModding
                 if (borderShadow != null)
                     borderShadow.color = backGroundColor;
 
-                if (defaultBorder)
-                {
-                    borderImg.type = Image.Type.Sliced;
-                    borderRect.localScale = new Vector3(1.0f, 1.0f, 1.0f);
-                }
-                else
-                {
-                    borderImg.type = Image.Type.Simple;
-                    borderRect.localScale = new Vector3(1.1f, 1.1f, 1.0f);
-                }
+                // The game's border sprite is 3x3 with 1px edges, so it has to stay sliced. The multiplier makes the edges thicker.
+                borderImg.type = Image.Type.Sliced;
+                borderImg.pixelsPerUnitMultiplier = defaultBorder ? 1f : 0.3f;
+                borderRect.localScale = defaultBorder ? new Vector3(1.0f, 1.0f, 1.0f) : new Vector3(1.1f, 1.1f, 1.0f);
             }
 
             TraderModdingUtils.RemoveExistingPriceTag(modItemView);
@@ -210,8 +205,7 @@ namespace TraderModding
                 {
                     Globals.itemsToBuy.Add(item.TemplateId);
 
-                    if (Globals.quickbuyButtonCanvasGroup != null)
-                        Globals.quickbuyButtonCanvasGroup.alpha = 1.0f;
+                    TraderModdingUtils.SetQuickBuyButton(true);
                 }
                 else
                 {
@@ -222,9 +216,7 @@ namespace TraderModding
             if (itemNeedsToBeDetached)
             {
                 Globals.itemsToDetach.Add(item.TemplateId);
-
-                if (Globals.detachButtonCanvasGroup != null)
-                    Globals.detachButtonCanvasGroup.alpha = 1.0f;
+                TraderModdingUtils.SetDetachButton(true);
             }
         }
     }

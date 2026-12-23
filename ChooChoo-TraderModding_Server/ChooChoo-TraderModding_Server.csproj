@@ -5,20 +5,20 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <OutputType>Library</OutputType>
-    <Version>2.2.0</Version>
+    <Version>3.0.0</Version>
     <!-- The two lines below will set the output path for the binaries -->
     <OutputPath>bin\$(Configuration)\$(ProjectName)\$(AssemblyName)\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
-    <AssemblyVersion>2.2.0</AssemblyVersion>
-    <FileVersion>2.2.0</FileVersion>
-    <!-- Plain "2.2.0" as product version, no "+commit" suffix -->
+    <AssemblyVersion>3.0.0</AssemblyVersion>
+    <FileVersion>3.0.0</FileVersion>
+    <!-- Plain "3.0.0" as product version, no "+commit" suffix -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <AssemblyName>ChooChoo-TraderModding</AssemblyName>
     <Company>Choo²</Company>
     <Product>Choo²-TraderModding-ServerMod</Product>
     <Authors>Choo²</Authors>
     <PackageId>ChooChoo-TraderModding_Server</PackageId>
-    <Description>Trader Modding Server Mod for SPT 4.1.X</Description>
+    <Description>Trader Modding Server Mod for SPT 5.0.X</Description>
     <Copyright>MIT</Copyright>
     <LangVersion>13</LangVersion>
   </PropertyGroup>
@@ -26,13 +26,13 @@
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="SPTarkov.Common" Version="4.1.1" />
-    <PackageReference Include="SPTarkov.DI" Version="4.1.1" />
-    <PackageReference Include="SPTarkov.Server.Core" Version="4.1.1" />
+    <PackageReference Include="SPTushonka.Common" Version="5.0.0" />
+    <PackageReference Include="SPTushonka.DI" Version="5.0.0" />
+    <PackageReference Include="SPTushonka.Server.Core" Version="5.0.0" />
   </ItemGroup>
 
   <Target Name="PostBuild" AfterTargets="PostBuildEvent">
-    <Exec Command="mkdir &quot;$(ProjectDir)..\..\..\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetDir)\$(TargetName).dll&quot; &quot;$(ProjectDir)..\..\..\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetDir)\$(TargetName).pdb&quot; &quot;$(ProjectDir)..\..\..\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;&#xA;mkdir &quot;$(ProjectDir)..\Release\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetPath)&quot; &quot;$(ProjectDir)..\Release\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;&#xA;powershell -Command &quot;Compress-Archive -Path '$(ProjectDir)..\Release\SPT_Runtime', '$(ProjectDir)..\Release\BepInEx' -DestinationPath '$(ProjectDir)..\Release\ChooChoo-TraderModding-$(Version).zip' -Force&quot;" />
+    <Exec Command="mkdir &quot;$(ProjectDir)..\..\..\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetDir)\$(TargetName).dll&quot; &quot;$(ProjectDir)..\..\..\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetDir)\$(TargetName).pdb&quot; &quot;$(ProjectDir)..\..\..\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;&#xA;mkdir &quot;$(ProjectDir)..\Release\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetPath)&quot; &quot;$(ProjectDir)..\Release\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;&#xA;powershell -Command &quot;Compress-Archive -Path '$(ProjectDir)..\Release\SPT_Runtime', '$(ProjectDir)..\Release\BepInEx' -DestinationPath '$(ProjectDir)..\Release\ChooChoo-TraderModding-$(Version)-SPT-5.0.zip' -Force&quot;" />
   </Target>
 
   <ItemGroup>

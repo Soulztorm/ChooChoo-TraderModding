@@ -6,30 +6,33 @@ using EFT.UI;
 using EFT.InventoryLogic;
 using UnityEngine;
 using TMPro;
-using SPT.Reflection.Utils;
 using EFT.Trading;
 using Diz.LanguageExtensions;
 using Diz.Utils;
 using EFT.Communications;
+using Il2CppInterop.Runtime.Attributes;
+using SPTushonka.Reflection.Il2Cpp;
 using TraderModding.Config;
 
 namespace TraderModding
 {
     public class TraderModdingScript : MonoBehaviour
     {
+        public TraderModdingScript(System.IntPtr pointer) : base(pointer) { }
+
         public EditBuildScreen __instance;
         public IEftSession __session;
 
         // The real weapon the build gets assembled onto. Read live from the screen, since it changes when
         // the user picks a different body or opens a build for another weapon.
-        public Item weaponBody => __instance != null ? FieldInfos.EditBuildScreen_itemBody(__instance) : null;
+        public Item weaponBody => __instance != null ? __instance._itemBody : null;
         // Vanilla's "Build can't be assembled. No suitable weapon": no fitting weapon body anywhere
-        public bool HasBuild => __instance != null && FieldInfos.EditBuildScreen_item(__instance) != null;
+        public bool HasBuild => __instance != null && __instance.Item != null;
 
-        // The weapon body already has exactly the parts of the build (uses vanilla's check, fixed by WeaponAlreadyBuiltPatch)
+        // The weapon body already has exactly the parts of the build (vanilla's own check)
         public bool IsBuilt => __instance != null && weaponBody is Weapon body
-            && FieldInfos.EditBuildScreen_item(__instance) is Weapon build
-            && WeaponAssembler.CheckIfAlreadyBuilt(WeaponAssembler.GetInstalledMods(body), build);
+            && __instance.Item is Weapon build
+            && WeaponAssembler.CheckIfAlreadyBuilt(body, build);
         public bool HasWeaponBody
         {
             get
@@ -37,7 +40,7 @@ namespace TraderModding
                 if (!HasBuild) return false;
                 // Edit build from the stash: that gun is the body, the candidate list stays empty
                 if (weaponBody != null) return true;
-                Item[] bodies = FieldInfos.EditBuildScreen_acceptableWeaponBodies(__instance);
+                var bodies = __instance._acceptableWeaponBodies;
                 return bodies != null && bodies.Length > 0;
             }
         }
@@ -79,7 +82,8 @@ namespace TraderModding
         }
 
         // Same rule the vanilla build screen uses: sitting directly in a grid of a container (stash, backpack, case...)
-        static bool IsLooseItem(Item item)
+        [HideFromIl2Cpp]
+        internal static bool IsLooseItem(Item item)
         {
             return item.CurrentAddress is GridItemAddress && item.Parent.Container.ParentItem.IsContainer;
         }
@@ -155,6 +159,7 @@ namespace TraderModding
             }
         }
 
+        [HideFromIl2Cpp]
         void SetStat(EStat stat)
         {
             Globals.statLabel = lastStat = stat;
@@ -271,6 +276,7 @@ namespace TraderModding
             __instance.RefreshWeapon();
         }
 
+        [HideFromIl2Cpp]
         static int CostToRubles(string cost, int amount, int dollarToRuble, int euroToRuble)
         {
             switch (cost[cost.Length - 1])
@@ -293,7 +299,7 @@ namespace TraderModding
 
             if (traderData == null || traderData.modInfoData == null || traderData.traderIDs == null)
             {
-                ConsoleScreen.LogError("[TraderModding] Got no trader data from the server, is the server mod installed?");
+                ModLog.Error("[TraderModding] Got no trader data from the server, is the server mod installed?");
                 traderData = new TraderData { dollar_to_ruble = 0, euro_to_ruble = 0, traderIDs = Array.Empty<string>(), modInfoData = Array.Empty<ModInfoData>() };
             }
 
@@ -386,9 +392,10 @@ namespace TraderModding
                 list.Sort((a, b) => a.requirements.Sum(r => r.Value).CompareTo(b.requirements.Sum(r => r.Value)));
         }
 
+        [HideFromIl2Cpp]
         Item[] GetItems_Player(bool showAttachedItems)
         {
-            var items = __instance.InventoryController.Inventory.GetPlayerItems(EPlayerItems.AllExceptHideoutStashes);
+            var items = __instance.InventoryController.Inventory.GetPlayerItems(EPlayerItems.NonQuestItemsExceptHideoutStashes);
             if (showAttachedItems)
                 return items.ToArray();
 
@@ -399,20 +406,16 @@ namespace TraderModding
         public void GetItemsInUse()
         {
             Item body = weaponBody;
-            var allPlayerItems = __instance.InventoryController.Inventory.GetPlayerItems(EPlayerItems.AllExceptHideoutStashes).ToList();
-
-            List<Item> usableItems = allPlayerItems.Where(item => IsItemUsable(item, body)).ToList();
-            Globals.itemsAvailable = new HashSet<MongoID>(usableItems.Select(mod => mod.TemplateId));
-
-            // Loose mods with stuff attached, used to mirror vanilla's "take the whole combo" logic per build
-            Globals.looseModsWithChildren = usableItems
-                .OfType<CompoundItem>()
-                .Where(item => item is Mod && IsLooseItem(item) && item.AllSlots.Any(slot => slot.ContainedItem != null))
-                .ToList();
+            var allPlayerItems = __instance.InventoryController.Inventory.GetPlayerItems(EPlayerItems.NonQuestItemsExceptHideoutStashes).ToList();
 
             // Only mods matter here, no need to drag every bullet and bandage in the stash along
-            Globals.itemsInUse_realItem = allPlayerItems.Where(item => item is Mod && !Globals.itemsAvailable.Contains(item.TemplateId)).ToList();
-            Globals.itemsInUseTemplates = new HashSet<MongoID>(Globals.itemsInUse_realItem.Select(mod => mod.TemplateId));
+            Globals.looseParts.Clear();
+            Globals.partsInUse.Clear();
+            foreach (Item item in allPlayerItems)
+            {
+                if (!(item is Mod) || body != null && item.IsChildOf(body)) continue;
+                (IsItemUsable(item, body) ? Globals.looseParts : Globals.partsInUse).Add(item);
+            }
 
             // What the stash could pay barters with
             Globals.barterStock.Clear();
@@ -429,6 +432,7 @@ namespace TraderModding
         // Items that may be handed over for a barter: loose in the stash (or a case in it), not locked,
         // never weapon parts or weapons (don't eat builds), nothing with stuff attached / inside,
         // no encoded items. Same idea as vanilla's requisite matching, just conservative.
+        [HideFromIl2Cpp]
         IEnumerable<Item> GetBarterSourceItems()
         {
             foreach (Item item in __instance.InventoryController.Inventory.GetPlayerItems(EPlayerItems.Stash))
@@ -442,35 +446,18 @@ namespace TraderModding
             }
         }
 
-        // Mirrors EditBuildManipulation.CollectAvailableItems: a part attached to a loose stash mod counts as available
-        // if its parent chain up to the loose root is part of the current build too. Has to run per build change,
-        // so it's called right before the slot views get (re)created.
-        public void UpdateAvailableViaLooseParents()
+        // Which slots of the build are covered by parts you have. Has to run per build change, so it's called right
+        // before the slot views get (re)created.
+        public void UpdateBuildParts()
         {
-            Globals.itemsAvailableViaLooseParent.Clear();
-            if (__instance == null || Globals.looseModsWithChildren.Count == 0)
-                return;
-
-            HashSet<MongoID> buildTemplates = new HashSet<MongoID>(__instance.GetItemsInBuild().Select(item => item.TemplateId));
-            if (buildTemplates.Count == 0)
-                return;
-
-            foreach (CompoundItem looseRoot in Globals.looseModsWithChildren)
-            {
-                if (buildTemplates.Contains(looseRoot.TemplateId))
-                    CollectChildrenInBuild(looseRoot, buildTemplates, Globals.itemsAvailableViaLooseParent);
-            }
+            Globals.buildParts = CountParts(null);
+            Globals.dropdownParts = null;
         }
 
-        static void CollectChildrenInBuild(CompoundItem parent, HashSet<MongoID> buildTemplates, HashSet<MongoID> result)
+        [HideFromIl2Cpp]
+        internal BuildParts CountParts(Item without)
         {
-            // AllSlots is already flattened over the whole child tree, same as what vanilla walks
-            foreach (Slot slot in parent.AllSlots)
-            {
-                Item child = slot.ContainedItem;
-                if (child != null && !(child is Weapon) && buildTemplates.Contains(child.TemplateId))
-                    result.Add(child.TemplateId);
-            }
+            return __instance == null ? null : new BuildParts(__instance.Item, weaponBody, Globals.looseParts, Globals.partsInUse, without);
         }
 
         public void GetItemsOnGun()
@@ -559,6 +546,7 @@ namespace TraderModding
         }
 
         /// <summary>Buys everything in itemsToBuy. Returns true if nothing was skipped or failed.</summary>
+        [HideFromIl2Cpp]
         public async System.Threading.Tasks.Task<bool> BuyItemsAsync()
         {
             if (Globals.buyInProgress || Globals.detachInProgress)
@@ -570,7 +558,7 @@ namespace TraderModding
             Globals.buyInProgress = true;
             try
             {
-                ITradingSession traderInteractions = ClientAppUtils.GetMainApp().Session;
+                ITradingSession traderInteractions = __session;
 
                 // Snapshot, the list gets rebuilt whenever slot views get recreated, which can happen while we await
                 List<MongoID> toBuy = Globals.itemsToBuy.ToList();
@@ -666,10 +654,7 @@ namespace TraderModding
 
                     // Purchase from the selected trader with inventory item id, and the money references
                     var buyItemTask = traderInteractions.ConfirmPurchase(modInfo.trader_id, modInfo.trader_inventory_itemid, 1, 0, refs);
-                    if (!buyItemTask.IsCompleted)
-                        await buyItemTask;
-
-                    if (buyItemTask.Result.Succeed)
+                    if ((await buyItemTask.AsManaged()).Succeed)
                     {
                         // Count up the purchased limit, because server refresh comes later, track this offline to prevent purchasing multiple items if the stock limit is reached
                         modInfo.limit_current++;
@@ -686,7 +671,7 @@ namespace TraderModding
             }
             catch (Exception e)
             {
-                ConsoleScreen.LogError("[TraderModding] Quick buy failed: " + e);
+                ModLog.Error("[TraderModding] Quick buy failed: " + e);
                 everythingBought = false;
             }
             finally
@@ -708,6 +693,7 @@ namespace TraderModding
         }
 
         // Money references covering the cost, spread over as many stacks as needed
+        [HideFromIl2Cpp]
         List<ItemReference> GetMoneyReferences(MongoID currencyTpl, int cost)
         {
             List<ItemReference> refs = new List<ItemReference>();
@@ -723,6 +709,7 @@ namespace TraderModding
             return remaining > 0 ? null : refs;
         }
 
+        [HideFromIl2Cpp]
         async System.Threading.Tasks.Task<bool> TryToBuyWithBarter(MongoID tpl, BarterInfo barter, Dictionary<string, int> barterUsed, ITradingSession traderInteractions)
         {
             string itemName = tpl.LocalizedShortName();
@@ -771,10 +758,7 @@ namespace TraderModding
             }
 
             var buyItemTask = traderInteractions.ConfirmPurchase(barter.trader_id, barter.trader_inventory_itemid, 1, 0, refs.ToArray());
-            if (!buyItemTask.IsCompleted)
-                await buyItemTask;
-
-            if (buyItemTask.Result.Succeed)
+            if ((await buyItemTask.AsManaged()).Succeed)
             {
                 barter.limit_current++;
                 foreach (var kv in pickedNow)
@@ -796,6 +780,7 @@ namespace TraderModding
             return false;
         }
 
+        [HideFromIl2Cpp]
         async System.Threading.Tasks.Task<bool> TryToBuyFromFlea(MongoID tpl, Dictionary<string, FleaOfferData> fleaOffers)
         {
             string tplString = tpl.ToString();
@@ -828,11 +813,11 @@ namespace TraderModding
             }
 
             CommoditiesToPurchase commodities = new CommoditiesToPurchase();
-            commodities.Add(new CommodityToPurchase(new FleaOfferReference(offer.id), 1, moneyRefs));
+            // The purchase only sends the offer id, the count and the money references, so a bare offer is enough
+            EFT.UI.Ragfair.Offer fleaOffer = new EFT.UI.Ragfair.Offer { Id = offer.id, Quantity = 1, Requirements = Array.Empty<IExchangeRequirement>() };
+            commodities.Add(new CommodityToPurchase(fleaOffer.Cast<IExchangeable>(), 1, moneyRefs.ToIl2CppList()));
 
-            var tcs = new System.Threading.Tasks.TaskCompletionSource<Comfort.Common.IResult>();
-            __session.RagfairPurchaseOffers(commodities, result => tcs.TrySetResult(result));
-            Comfort.Common.IResult purchaseResult = await tcs.Task;
+            Comfort.Common.IResult purchaseResult = await __session.RagfairPurchaseOffers(commodities).AsManaged();
 
             string costText = offer.cost.Substring(1);
             TraderModdingUtils.TransformPriceTextToColored(ref costText);
@@ -852,6 +837,71 @@ namespace TraderModding
             }
         }
 
+        // Everything of that kind that sits on something, best one to take first:
+        // attached to anything that is not a gun (mounts etc.), then on a gun in the stash, then equipped
+        [HideFromIl2Cpp]
+        List<PlannedDetach> FindSources(MongoID tplID)
+        {
+            InventoryController inventoryController = __instance.InventoryController;
+            List<PlannedDetach> sources = new List<PlannedDetach>();
+            foreach (var item in Globals.partsInUse)
+            {
+                if (item.TemplateId != tplID || item.CurrentAddress == null)
+                    continue;
+                // On something loose that goes onto the gun, so it comes along anyway
+                if (Globals.buildParts != null && Globals.buildParts.IsTaken(item))
+                    continue;
+
+                // Go through the parent hierarchy to find out if it is equipped, attached to weapons, or to something else.
+                // Equipped is checked on every parent, so mods on an equipped helmet count as equipped too.
+                bool equipped = inventoryController.IsItemEquipped(item);
+                Item parentWeapon = null;
+                foreach (var parent in item.GetAllParentItems(true))
+                {
+                    if (parentWeapon == null && parent is Weapon)
+                        parentWeapon = parent;
+                    if (!equipped && inventoryController.IsItemEquipped(parent))
+                        equipped = true;
+                }
+
+                sources.Add(new PlannedDetach
+                {
+                    item = item,
+                    equipped = equipped,
+                    weaponName = parentWeapon != null ? parentWeapon.ShortName.Localized() : ""
+                });
+            }
+            return sources.OrderBy(source => source.equipped ? 2 : source.weaponName != "" ? 1 : 0).ToList();
+        }
+
+        // Picks what to rip off for every part in itemsToDetach
+        [HideFromIl2Cpp]
+        List<PlannedDetach> PlanDetach()
+        {
+            List<PlannedDetach> plan = new List<PlannedDetach>();
+
+            // The same template can be in the list multiple times (same mod in 2 slots), so remember what's already taken
+            HashSet<MongoID> taken = new HashSet<MongoID>();
+
+            foreach (MongoID tplID in Globals.itemsToDetach.ToList())
+            {
+                List<PlannedDetach> sources = FindSources(tplID);
+                PlannedDetach best = sources.FirstOrDefault(source => !taken.Contains(source.item.Id));
+                if (best == null)
+                {
+                    NotificationManager.DisplayWarningNotification("Could not find any appropriate item to detach!");
+                    continue;
+                }
+
+                taken.Add(best.item.Id);
+                PlannedDetach planned = new PlannedDetach();
+                planned.TakeFrom(best);
+                planned.sources = sources.Where(source => !source.equipped || TraderModdingConfig.DetachEquippedItems.Value).ToList();
+                plan.Add(planned);
+            }
+            return plan;
+        }
+
         public async void TryToDetachInUseItems()
         {
             // Nothing to detach.
@@ -862,76 +912,53 @@ namespace TraderModding
             try
             {
                 InventoryController inventoryController = __instance.InventoryController;
+                List<PlannedDetach> plan = PlanDetach();
 
-                // The same template can be in the list multiple times (same mod in 2 slots), so remember what we already ripped off
-                HashSet<MongoID> alreadyDetached = new HashSet<MongoID>();
-                List<MongoID> toDetach = Globals.itemsToDetach.ToList();
-
-                // Go through all the template IDs we would like to detach
-                foreach (MongoID tplID in toDetach)
+                List<PlannedDetach> skippedEquipped = new List<PlannedDetach>();
+                if (!TraderModdingConfig.DetachEquippedItems.Value)
                 {
-                    // Priority: 0 = attached to anything that is not a gun (mounts etc.), 1 = on a gun in the stash, 2 = equipped
-                    Item bestCandidateToDetach = null;
-                    int bestRank = int.MaxValue;
-                    string bestWeaponName = "";
+                    skippedEquipped = plan.Where(planned => planned.equipped).ToList();
+                    plan.RemoveAll(planned => planned.equipped);
+                }
 
-                    foreach (var item in Globals.itemsInUse_realItem)
-                    {
-                        if (item.TemplateId != tplID || item.CurrentAddress == null || alreadyDetached.Contains(item.Id))
-                            continue;
+                if (plan.Count > 0 && TraderModdingConfig.AskBeforeDetaching.Value)
+                {
+                    // The window lists the skipped ones too. Nothing changed if the answer is no.
+                    if (!await DetachWindow.Ask(plan, skippedEquipped) || !Globals.isOnModdingScreen)
+                        return;
+                    plan.RemoveAll(planned => !planned.wanted);
+                    if (plan.Count == 0)
+                        return;
+                }
+                else
+                {
+                    foreach (PlannedDetach skipped in skippedEquipped)
+                        NotificationManager.DisplayWarningNotification("Did not detach " + skipped.item.ShortName.Localized() + ", because it is equipped!");
+                    if (plan.Count == 0)
+                        return;
+                }
 
-                        // Go through the parent hierarchy to find out if it is equipped, attached to weapons, or to something else.
-                        // Equipped is checked on every parent, so mods on an equipped helmet count as equipped too.
-                        bool equipped = inventoryController.IsItemEquipped(item);
-                        Item parentWeapon = null;
-                        foreach (var parent in item.GetAllParentItems(true))
-                        {
-                            if (parentWeapon == null && parent is Weapon)
-                                parentWeapon = parent;
-                            if (!equipped && inventoryController.IsItemEquipped(parent))
-                                equipped = true;
-                        }
-
-                        int rank = equipped ? 2 : (parentWeapon != null ? 1 : 0);
-                        if (rank < bestRank)
-                        {
-                            bestRank = rank;
-                            bestCandidateToDetach = item;
-                            bestWeaponName = parentWeapon != null ? parentWeapon.ShortName.Localized() : "";
-                        }
-                    }
-
-                    if (bestCandidateToDetach == null)
-                    {
-                        NotificationManager.DisplayWarningNotification("Could not find any appropriate item to detach!");
+                foreach (PlannedDetach planned in plan)
+                {
+                    Item item = planned.item;
+                    if (item.CurrentAddress == null)
                         continue;
-                    }
 
-                    alreadyDetached.Add(bestCandidateToDetach.Id);
-
-                    string moveItemName = bestCandidateToDetach.ShortName.Localized();
-                    if (bestRank == 2 && !TraderModdingConfig.DetachEquippedItems.Value)
-                    {
-                        NotificationManager.DisplayWarningNotification("Did not detach " + moveItemName + ", because it is equipped!");
-                        continue;
-                    }
-
-                    string parentName = bestCandidateToDetach.Parent.Container.ParentItem.ShortName.Localized();
+                    string moveItemName = item.ShortName.Localized();
+                    string parentName = item.Parent.Container.ParentItem.ShortName.Localized();
 
                     // Try to move the item to stash
                     bool moveSuccess = false;
-                    OperationResult<IItemOperationResult> moveOperationSimulation = ItemManipulator.QuickFindAppropriatePlace(bestCandidateToDetach, inventoryController, inventoryController.Inventory.Stash.ToEnumerable<Stash>(), ItemManipulator.EMoveItemOrder.TryTransfer, true);
+                    OperationResult<IItemOperationResult> moveOperationSimulation = ItemManipulator.QuickFindAppropriatePlace(item, inventoryController, ((CompoundItem)inventoryController.Inventory.Stash).AsIl2CppEnumerable(), ItemManipulator.EMoveItemOrder.TryTransfer, true);
                     if (moveOperationSimulation.Succeeded)
                     {
                         var moveItemTask = inventoryController.TryRunNetworkTransaction(moveOperationSimulation, null);
-                        if (!moveItemTask.IsCompleted)
-                            await moveItemTask;
-                        moveSuccess = moveItemTask.Result.Succeed;
+                        moveSuccess = (await moveItemTask.AsManaged()).Succeed;
                     }
 
                     // Modify the parent string to indicate if the toplevel parent was a weapon
-                    if (!bestWeaponName.IsNullOrEmpty() && parentName != bestWeaponName)
-                        parentName += " (" + bestWeaponName + ")";
+                    if (!planned.weaponName.IsNullOrEmpty() && parentName != planned.weaponName)
+                        parentName += " (" + planned.weaponName + ")";
 
                     string detachText = TraderModdingUtils.ColorText(moveItemName, "c4bc89") + " from " +
                                         TraderModdingUtils.ColorText(parentName, "c4bc89");
@@ -943,7 +970,7 @@ namespace TraderModding
             }
             catch (Exception e)
             {
-                ConsoleScreen.LogError("[TraderModding] Detaching failed: " + e);
+                ModLog.Error("[TraderModding] Detaching failed: " + e);
             }
             finally
             {

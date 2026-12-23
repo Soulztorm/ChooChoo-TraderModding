@@ -1,5 +1,5 @@
 using System.Reflection;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using EFT.UI;
 using HarmonyLib;
 using UnityEngine;
@@ -20,7 +20,6 @@ namespace TraderModding
             if (__instance == null)
                 return;
 
-            // UI Fixes has its own zoom, both on at once zooms twice per tick
             if (Globals.isOnModdingScreen && Config.TraderModdingConfig.MouseWheelZoom.Value)
             {
                 WeaponPreview wp = __instance._weaponPreview;
@@ -42,7 +41,11 @@ namespace TraderModding
                     if (Globals.statLabel != null)
                         return;
 
-                    if (Input.mouseScrollDelta.y != 0)
+                    // The wheel scrolls the detach list
+                    if (DetachWindow.IsOpen)
+                        return;
+
+                    if (Input.mouseScrollDelta.y != 0 && !ModCompat.UIFixesZooms())
                     {
                         float zoomAmount = Input.mouseScrollDelta.y * 0.1f;
                         if (transform.position.z + zoomAmount < -0.05)
@@ -75,9 +78,9 @@ namespace TraderModding
 
             TraderModdingUtils.ClearBuyAndDetachItems();
 
-            // The build may have changed, recheck which attached stash parts the assembler would take along
+            // The build may have changed, so other parts are left
             if (Globals.script != null)
-                Globals.script.UpdateAvailableViaLooseParents();
+                Globals.script.UpdateBuildParts();
         }
 
         [PatchPostfix]

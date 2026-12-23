@@ -1,8 +1,8 @@
 ﻿using System.Threading.Tasks;
-using SPT.Common.Http;
+using SPTushonka.Common.Http;
 using EFT;
 using EFT.InventoryLogic;
-using Newtonsoft.Json;
+using System.Text.Json;
 using UnityEngine.UI;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -13,6 +13,7 @@ using EFT.UI.DragAndDrop;
 using TMPro;
 using System.Collections.Generic;
 using System.Globalization;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using TraderModding.Config;
 
 namespace TraderModding
@@ -29,10 +30,28 @@ namespace TraderModding
         public const string build_cost_header = "";
         public const string build_cost_footer = "";
 
+        // The response classes use plain fields
+        static readonly JsonSerializerOptions jsonOptions = new JsonSerializerOptions { IncludeFields = true };
+
+        // new GameObject(name, types) needs the game's own type objects, adding the components does the same
+        public static GameObject NewUIObject(string name)
+        {
+            GameObject go = new GameObject(name);
+            go.AddComponent<RectTransform>();
+            return go;
+        }
+
+        public static GameObject NewUIImage(string name)
+        {
+            GameObject go = NewUIObject(name);
+            go.AddComponent<Image>();
+            return go;
+        }
+
         public static TraderData GetTraderMods(bool flea)
         {
             string json = flea ? RequestHandler.GetJson("/choochoo-trader-modding/json-flea") : RequestHandler.GetJson("/choochoo-trader-modding/json");
-            return JsonConvert.DeserializeObject<TraderData>(json);
+            return JsonSerializer.Deserialize<TraderData>(json, jsonOptions);
         }
 
         public static TraderData GetData(bool flea)
@@ -44,7 +63,7 @@ namespace TraderModding
             });
 
             try { task.Wait(); }
-            catch (Exception e) { ConsoleScreen.LogError("[TraderModding] Failed to get trader data: " + e.InnerException?.Message); }
+            catch (Exception e) { ModLog.Error("[TraderModding] Failed to get trader data: " + e.InnerException?.Message); }
 
             return traderData;
         }
@@ -54,11 +73,11 @@ namespace TraderModding
             BarterResponse barters = null;
             Task task = Task.Run(delegate
             {
-                barters = JsonConvert.DeserializeObject<BarterResponse>(RequestHandler.GetJson("/choochoo-trader-modding/barters"));
+                barters = JsonSerializer.Deserialize<BarterResponse>(RequestHandler.GetJson("/choochoo-trader-modding/barters"), jsonOptions);
             });
 
             try { task.Wait(); }
-            catch (Exception e) { ConsoleScreen.LogError("[TraderModding] Failed to get barters (server mod outdated?): " + e.InnerException?.Message); }
+            catch (Exception e) { ModLog.Error("[TraderModding] Failed to get barters (server mod outdated?): " + e.InnerException?.Message); }
 
             return barters;
         }
@@ -127,9 +146,9 @@ namespace TraderModding
             var result = new Dictionary<string, FleaOfferData>();
             try
             {
-                string body = JsonConvert.SerializeObject(new { tpls });
+                string body = JsonSerializer.Serialize(new { tpls });
                 string json = await Task.Run(() => RequestHandler.PostJson("/choochoo-trader-modding/flea-offers", body));
-                var response = JsonConvert.DeserializeObject<FleaOffersResponse>(json);
+                var response = JsonSerializer.Deserialize<FleaOffersResponse>(json, jsonOptions);
                 if (response?.offers != null)
                     foreach (var offer in response.offers)
                         if (!string.IsNullOrEmpty(offer.tpl))
@@ -137,7 +156,7 @@ namespace TraderModding
             }
             catch (Exception e)
             {
-                ConsoleScreen.LogError("[TraderModding] Failed to get flea offers: " + e.Message);
+                ModLog.Error("[TraderModding] Failed to get flea offers: " + e.Message);
             }
             return result;
         }
@@ -164,7 +183,7 @@ namespace TraderModding
         {
             TextMeshProUGUI caption = modItemView.Caption;
             ItemViewStats itemViewStats = modItemView.ItemViewStats;
-            if (itemViewStats == null) { ConsoleScreen.LogError("Couldn't add price tag (itemViewStats == null)"); return; }
+            if (itemViewStats == null) { ModLog.Error("Couldn't add price tag (itemViewStats == null)"); return; }
 
             Image modTypeIcon = itemViewStats._modTypeIcon;
             if (caption == null || modTypeIcon == null)
@@ -234,7 +253,7 @@ namespace TraderModding
             return new ResolvedOffer { kind = EOfferKind.None };
         }
 
-        static bool TryGetPriceTagText(Item item, out string costText, out Color background, bool dropdownEntry)
+        internal static bool TryGetPriceTagText(Item item, out string costText, out Color background, bool dropdownEntry)
         {
             costText = null;
             background = Color.black;
@@ -342,6 +361,8 @@ namespace TraderModding
         // icon's local space (the tag is parented to the icon), so it doesn't matter where the icon sits or how it's scaled.
         // Price row: from the icon's right edge, stat row: the full width. One icon height per row.
         const float tagBorderInset = 2f;
+        // Reused, this runs every frame per tag. The game's own array type, a C# array would be copied and stay empty.
+        static readonly Il2CppStructArray<Vector3> corners = new Il2CppStructArray<Vector3>(4);
         public static void PlaceTagBackground(ModdingSelectableItemView modItemView, Image modTypeIcon, RectTransform bgRect, int row)
         {
             RectTransform iconRect = modTypeIcon.rectTransform;
@@ -355,7 +376,6 @@ namespace TraderModding
 
             if (viewRect != null)
             {
-                Vector3[] corners = new Vector3[4];
                 viewRect.GetWorldCorners(corners);
                 Vector3 viewMin = iconRect.InverseTransformPoint(corners[0]);
                 Vector3 viewMax = iconRect.InverseTransformPoint(corners[2]);
@@ -548,7 +568,7 @@ namespace TraderModding
 
             if (Globals.dropdownHint == null)
             {
-                GameObject hintBG = new GameObject("TraderModdingDropdownHint", typeof(RectTransform), typeof(Image));
+                GameObject hintBG = NewUIImage("TraderModdingDropdownHint");
                 hintBG.transform.SetParent(menu.transform, false);
                 RectTransform bgRect = hintBG.GetComponent<RectTransform>();
                 bgRect.anchorMin = bgRect.anchorMax = new Vector2(0f, 1f);
@@ -566,7 +586,7 @@ namespace TraderModding
                 fitter.horizontalFit = fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
                 // Sort  [NAME] [PRICE] [GAME]
-                GameObject sortRow = new GameObject("SortRow", typeof(RectTransform));
+                GameObject sortRow = NewUIObject("SortRow");
                 sortRow.transform.SetParent(hintBG.transform, false);
                 HorizontalLayoutGroup rowLayout = sortRow.AddComponent<HorizontalLayoutGroup>();
                 rowLayout.spacing = 3f;
@@ -582,7 +602,7 @@ namespace TraderModding
                 SortModeButton.buttons.Clear();
                 foreach (ESortMode mode in ModStats.SortModes)
                 {
-                    GameObject button = new GameObject("Sort" + mode, typeof(RectTransform), typeof(Image));
+                    GameObject button = NewUIImage("Sort" + mode);
                     button.transform.SetParent(sortRow.transform, false);
                     HorizontalLayoutGroup buttonLayout = button.AddComponent<HorizontalLayoutGroup>();
                     buttonLayout.padding = new RectOffset(7, 7, 1, 1);
@@ -641,6 +661,7 @@ namespace TraderModding
         public static void ForgetDropdownViews()
         {
             Globals.openDropdown = null;
+            Globals.dropdownParts = null;
             Globals.dropdownSortStat = null;
             Globals.dropdownNeedsSort = false;
             Globals.dropdownHint = null;
@@ -689,30 +710,45 @@ namespace TraderModding
             Globals.itemsInUseOverlays.Clear();
         }
 
+        // Slots of the build know which part they get. Dropdown entries: is there one left for this slot?
+        static EPartSource GetPartSource(Item item)
+        {
+            if (Globals.buildParts == null)
+                return EPartSource.None;
+            if (Globals.buildParts.TryGetSource(item, out EPartSource source))
+                return source;
+
+            if (Globals.dropdownParts == null && Globals.script != null)
+            {
+                Item inSlot = Globals.openDropdown?.ItemContext?.Slot?.ContainedItem;
+                Globals.dropdownParts = inSlot != null ? Globals.script.CountParts(inSlot) : Globals.buildParts;
+            }
+            return (Globals.dropdownParts ?? Globals.buildParts).SpareSource(item.TemplateId);
+        }
+
         // Classifies the item (needs buying / needs detaching) and returns whether it should get a highlight color.
         // Classification must not depend on the highlight settings, otherwise turning a highlight off
         // made owned parts fall through to "needs buying" and Quick Buy bought duplicates.
         public static bool GetColorForItem(Item item, ref Color color, ref bool needsBuying, ref bool itemNeedsToBeDetached)
         {
             MongoID tpl = item.TemplateId;
+            EPartSource source = GetPartSource(item);
 
-            if (Globals.itemsOnGun.Contains(tpl))
+            if (source == EPartSource.OnGun)
             {
                 if (!TraderModdingConfig.HighlightOnWeaponItems.Value) return false;
                 color = TraderModdingConfig.ColorOnWeapon.Value;
                 return true;
             }
 
-            // Usable: loose in stash, or attached to a loose part that is itself part of this build
-            // (vanilla assembler takes f.e. a muzzle brake + suppressor combo out of the stash as a whole)
-            if (Globals.itemsAvailable.Contains(tpl) || Globals.itemsAvailableViaLooseParent.Contains(tpl))
+            if (source == EPartSource.Loose)
             {
                 if (!TraderModdingConfig.HighlightUsableItems.Value) return false;
                 color = TraderModdingConfig.ColorUsable.Value;
                 return true;
             }
 
-            if (Globals.itemsInUseTemplates.Contains(tpl))
+            if (source == EPartSource.InUse)
             {
                 bool buyable = ResolveOffer(tpl).quickBuyable;
                 needsBuying = buyable;
@@ -887,8 +923,10 @@ namespace TraderModding
         {
             if (Globals.buildCostTextGO == null)
                 return;
-            foreach (Transform child in Globals.buildCostTextGO.transform)
+            Transform container = Globals.buildCostTextGO.transform;
+            for (int i = 0; i < container.childCount; i++)
             {
+                Transform child = container.GetChild(i);
                 // Inactive right away so the layout doesn't count it until Destroy happens at the end of the frame
                 child.gameObject.SetActive(false);
                 GameObject.Destroy(child.gameObject);
@@ -905,7 +943,7 @@ namespace TraderModding
             {
                 if (row.separator)
                 {
-                    GameObject line = new GameObject("Separator", typeof(RectTransform), typeof(Image));
+                    GameObject line = NewUIImage("Separator");
                     line.transform.SetParent(container, false);
                     Image lineImage = line.GetComponent<Image>();
                     lineImage.color = row.subtle ? new Color(0.36f, 0.38f, 0.39f, 0.35f) : new Color(0.36f, 0.38f, 0.39f, 1f);
@@ -915,7 +953,7 @@ namespace TraderModding
                     continue;
                 }
 
-                GameObject rowGO = new GameObject("Row", typeof(RectTransform));
+                GameObject rowGO = NewUIObject("Row");
                 rowGO.transform.SetParent(container, false);
                 HorizontalLayoutGroup layout = rowGO.AddComponent<HorizontalLayoutGroup>();
                 layout.childControlWidth = layout.childControlHeight = true;
@@ -931,7 +969,7 @@ namespace TraderModding
 
         static void CreateRowText(Transform parent, string text, TextAlignmentOptions alignment, float fontSize, Color color)
         {
-            GameObject textGO = new GameObject("Text", typeof(RectTransform));
+            GameObject textGO = NewUIObject("Text");
             textGO.transform.SetParent(parent, false);
             TextMeshProUGUI tmp = textGO.AddComponent<TextMeshProUGUI>();
             if (Globals.buildCostFont != null)
@@ -948,17 +986,44 @@ namespace TraderModding
             tmp.text = text ?? "";
         }
 
+        // Same as the game does it for its own (MyExtensions.SetUnlockStatus). Not interactable also makes the background darker.
+        static void Enable(CanvasGroup button, bool enabled)
+        {
+            if (button == null) return;
+            button.alpha = enabled ? 1f : 0.3f;
+            button.interactable = enabled;
+        }
+
+        // Yellow like the slots with something to detach, otherwise it looks like the game's own buttons when they're disabled
+        public static void SetDetachButton(bool somethingToDetach)
+        {
+            Enable(Globals.detachButtonCanvasGroup, somethingToDetach);
+            if (Globals.detachButtonIcon != null)
+            {
+                Color attached = TraderModdingConfig.ColorAttached.Value;
+                Globals.detachButtonIcon.color = somethingToDetach ? new Color(attached.r, attached.g, attached.b, 1f) : Globals.vanillaIconColor;
+            }
+        }
+
+        // Green, or the same disabled look
+        public static void SetQuickBuyButton(bool clickable)
+        {
+            Enable(Globals.quickbuyButtonCanvasGroup, clickable);
+            if (Globals.quickbuyButtonBackground != null)
+                Globals.quickbuyButtonBackground.color = clickable ? new Color(0.5f, 0.7f, 0.4f, 1f) : Globals.vanillaButtonColor;
+            if (Globals.quickbuyButtonIcon != null)
+                Globals.quickbuyButtonIcon.color = clickable ? new Color(0.5f, 1f, 0.3f, 1f) : Globals.vanillaIconColor;
+        }
+
         public static void ClearBuyAndDetachItems()
         {
             Globals.itemsToBuy.Clear();
             Globals.itemsToDetach.Clear();
             Globals.itemsNotBuyable.Clear();
 
-            if (Globals.detachButtonCanvasGroup != null)
-                Globals.detachButtonCanvasGroup.alpha = 0.5f;
+            SetDetachButton(false);
             
-            if (Globals.quickbuyButtonCanvasGroup != null)
-                Globals.quickbuyButtonCanvasGroup.alpha = 0.4f;
+            SetQuickBuyButton(false);
         }
 
         // Label and look of the quick buy button. With assembling on, a click always does something (assemble, or the
@@ -1004,65 +1069,62 @@ namespace TraderModding
                 Globals.quickbuyLabel.text = ColorText(top, topColor) + "\n<size=75%>" + ColorText(bottom, "7d8285") + "</size>";
             }
 
-            if (Globals.quickbuyButtonCanvasGroup != null)
-                Globals.quickbuyButtonCanvasGroup.alpha = (assembles && !built) || somethingToBuy ? 1.0f : 0.4f;
+            SetQuickBuyButton((assembles && !built) || somethingToBuy);
+
+            // The game only sets this text when the button turns on or off, and has none for a finished gun
+            if (Globals.script?.__instance != null && Globals.script.__instance._assembleHoverArea != null)
+                Globals.script.__instance._assembleHoverArea.SetMessageText(
+                    built ? "Weapon has been built" : Globals.script.__instance.AssembleHoverErrorText, false);
         }
     }
     // Keeps the vanilla value text (mag ammo count...) one tag row per row above its spot while our tags are shown.
-    // Taken out of the parent's layout while lifted so the layout doesn't snap it back, everything restored on disable.
+    // The text sits at the bottom of its own layout group, so padding below it does the lifting and the game's layout
+    // keeps placing it. Everything restored on disable.
     internal class ValueTextLifter : MonoBehaviour
     {
+        public ValueTextLifter(System.IntPtr pointer) : base(pointer) { }
+
         // Every lifter, also the ones on inactive (pooled) views, so leaving the screen can switch them all off
         public static readonly HashSet<ValueTextLifter> all = new HashSet<ValueTextLifter>();
 
         public RectTransform icon;
         public int rows = 1;
-        Vector2 original;
-        bool lifted;
-        bool hadLayoutElement;
-        LayoutElement layoutElement;
-        bool originalIgnore;
+        LayoutGroup group;
+        RectOffset original;
 
         void Awake() { all.Add(this); }
         void OnDestroy() { all.Remove(this); }
 
         void LateUpdate()
         {
-            RectTransform rect = (RectTransform)transform;
-            if (!lifted)
+            if (icon == null || transform.parent == null) return;
+            if (group == null)
             {
-                original = rect.anchoredPosition;
-                layoutElement = GetComponent<LayoutElement>();
-                hadLayoutElement = layoutElement != null;
-                if (!hadLayoutElement) layoutElement = gameObject.AddComponent<LayoutElement>();
-                originalIgnore = layoutElement.ignoreLayout;
-                layoutElement.ignoreLayout = true;
-                lifted = true;
+                group = transform.parent.GetComponent<LayoutGroup>();
+                if (group == null) return;
+                original = group.padding;
             }
-            if (icon == null) return;
-            Transform parent = rect.parent;
-            float scale = parent != null && parent.lossyScale.y != 0f ? icon.lossyScale.y / parent.lossyScale.y : 1f;
-            Vector2 target = original + new Vector2(0f, icon.rect.height * (1.1f * rows + 0.35f) * scale);
-            if ((rect.anchoredPosition - target).sqrMagnitude > 0.0001f)
-                rect.anchoredPosition = target;
+
+            float groupScale = group.transform.lossyScale.y;
+            float scale = groupScale != 0f ? icon.lossyScale.y / groupScale : 1f;
+            int bottom = original.bottom + Mathf.RoundToInt(icon.rect.height * (1.1f * rows + 0.35f) * scale);
+            if (group.padding.bottom != bottom)
+                group.padding = new RectOffset(original.left, original.right, original.top, bottom);
         }
 
         void OnDisable()
         {
-            if (!lifted) return;
-            ((RectTransform)transform).anchoredPosition = original;
-            if (layoutElement != null)
-            {
-                if (hadLayoutElement) layoutElement.ignoreLayout = originalIgnore;
-                else Destroy(layoutElement);
-            }
-            lifted = false;
+            if (group != null)
+                group.padding = original;
+            group = null;
         }
     }
 
     // Keeps a tag background fitted to its item view (the game lays the views out after we add the tags)
     internal class TagBackgroundFitter : MonoBehaviour
     {
+        public TagBackgroundFitter(System.IntPtr pointer) : base(pointer) { }
+
         public ModdingSelectableItemView view;
         public Image icon;
         public int row;
@@ -1076,6 +1138,8 @@ namespace TraderModding
     // NAME / PRICE / GAME at the open dropdown: switch the sort mode, the list re-sorts in place
     internal class SortModeButton : MonoBehaviour, IPointerClickHandler, IPointerEnterHandler, IPointerExitHandler
     {
+        public SortModeButton(System.IntPtr pointer) : base(pointer) { }
+
         public static readonly List<SortModeButton> buttons = new List<SortModeButton>();
 
         public ESortMode mode;

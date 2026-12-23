@@ -1,0 +1,43 @@
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <!-- SPT 4.1 install to build against and to copy the mod into, override with -p:SptDir=X:\SPT\ -->
+    <SptDir Condition="'$(SptDir)' == ''">$(MSBuildProjectDirectory)\..\..\..\..\..\SPT-4.1\</SptDir>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>TraderModding</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <OutputType>Library</OutputType>
+    <Version>3.0.0</Version>
+    <!-- The two lines below will set the output path for the binaries -->
+    <OutputPath>bin\$(Configuration)\$(ProjectName)\$(AssemblyName)\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AssemblyVersion>3.0.0</AssemblyVersion>
+    <FileVersion>3.0.0</FileVersion>
+    <!-- Plain "3.0.0" as product version, no "+commit" suffix -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <AssemblyName>ChooChoo-TraderModding</AssemblyName>
+    <Company>Choo²</Company>
+    <Product>Choo²-TraderModding-ServerMod</Product>
+    <Authors>Choo²</Authors>
+    <PackageId>ChooChoo-TraderModding_Server</PackageId>
+    <Description>Trader Modding Server Mod for SPT 4.1.X</Description>
+    <Copyright>MIT</Copyright>
+    <LangVersion>13</LangVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)' == 'Release' ">
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SPTarkov.Common" Version="4.1.1" />
+    <PackageReference Include="SPTarkov.DI" Version="4.1.1" />
+    <PackageReference Include="SPTarkov.Server.Core" Version="4.1.1" />
+  </ItemGroup>
+
+  <Target Name="PostBuild" AfterTargets="PostBuildEvent">
+    <Exec Command="mkdir &quot;$(SptDir)SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetDir)\$(TargetName).dll&quot; &quot;$(SptDir)SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetDir)\$(TargetName).pdb&quot; &quot;$(SptDir)SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;&#xA;mkdir &quot;$(ProjectDir)..\Release\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;xcopy /y &quot;$(TargetPath)&quot; &quot;$(ProjectDir)..\Release\SPT_Runtime\user\mods\ChooChoo-TraderModding&quot;&#xA;&#xA;powershell -Command &quot;Compress-Archive -Path '$(ProjectDir)..\Release\SPT_Runtime', '$(ProjectDir)..\Release\BepInEx' -DestinationPath '$(ProjectDir)..\Release\ChooChoo-TraderModding-$(Version)-SPT-4.1.zip' -Force&quot;" />
+  </Target>
+
+  <ItemGroup>
+    <None Include="$(MSBuildProjectFullPath).user" Condition="Exists('$(MSBuildProjectFullPath).user')" />
+  </ItemGroup>
+</Project>

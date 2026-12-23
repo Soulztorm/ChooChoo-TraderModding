@@ -14,6 +14,7 @@ namespace TraderModding.Config
         public static ConfigEntry<bool> StatLabelsOnAlt;
         public static ConfigEntry<EStat> StatLabelDefault;
         public static ConfigEntry<bool> MouseWheelZoom;
+        public static ConfigEntry<bool> MakeRoomForGun;
 
         private const string TraderPricesTitle = "2. Price Tags";
         public static ConfigEntry<bool> ShowPriceTags;
@@ -40,6 +41,7 @@ namespace TraderModding.Config
         public static ConfigEntry<Color> ColorAttachedNonBuyable;
 
         private const string DetachingItemsSectionTitle = "6. Detaching Items";
+        public static ConfigEntry<bool> AskBeforeDetaching;
         public static ConfigEntry<bool> DetachEquippedItems;
 
         private const string InvertTradersSectionTitle = "7. Invert Trader Only Items";
@@ -114,11 +116,19 @@ namespace TraderModding.Config
                 GeneralSectionTitle,
                 "Mouse wheel zoom",
                 true,
-                new ConfigDescription("Zoom the weapon with the mouse wheel. Turn off if another mod (f.e. UI Fixes) already does it",
+                new ConfigDescription("Zoom the weapon with the mouse wheel. Steps aside by itself while the zoom of UI Fixes is on",
                 null,
                 new ConfigurationManagerAttributes { IsAdvanced = false, Order = -2 })
                 );
 
+            MakeRoomForGun = config.Bind(
+                GeneralSectionTitle,
+                "Make room when assembling",
+                true,
+                new ConfigDescription("If the finished gun needs more cells than it has, move it over a bit first, or to the closest free spot if there is no room next to it",
+                null,
+                new ConfigurationManagerAttributes { IsAdvanced = false, Order = -5 })
+                );
 
 
             // PRICE TAGS
@@ -283,6 +293,14 @@ namespace TraderModding.Config
                 null,
                 new ConfigurationManagerAttributes { IsAdvanced = false, Order = 0 }));
 
+
+            AskBeforeDetaching = config.Bind(
+                DetachingItemsSectionTitle,
+                "Ask before detaching",
+                true,
+                new ConfigDescription("Show which parts come off which guns first. Off = the detach button just does it",
+                null,
+                new ConfigurationManagerAttributes { IsAdvanced = false, Order = 1 }));
 
             DetachEquippedItems = config.Bind(
                 DetachingItemsSectionTitle,
